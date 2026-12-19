@@ -1,0 +1,148 @@
+{
+  "schema_version": "1.0",
+  "snapshot_id": "snap-fixture",
+  "tab_id": "7",
+  "frame_id": "0",
+  "document_generation": 0,
+  "url": "https://fixture.test/booking-seats.html",
+  "title": "Fixture: booking seats",
+  "elements": [
+    {
+      "id": "e1",
+      "parent": null,
+      "role": "button",
+      "label": "Open accessibility seat selection",
+      "visible": true,
+      "enabled": true,
+      "actions": [
+        "click"
+      ]
+    },
+    {
+      "id": "e2",
+      "parent": null,
+      "role": "combobox",
+      "label": "Quantity",
+      "visible": true,
+      "enabled": true,
+      "actions": [
+        "select"
+      ],
+      "value": "Choose",
+      "options": [
+        "Choose",
+        "1",
+        "2",
+        "3"
+      ]
+    },
+    {
+      "id": "e3",
+      "parent": null,
+      "role": "combobox",
+      "label": "Category",
+      "visible": true,
+      "enabled": true,
+      "actions": [
+        "select"
+      ],
+      "value": "Choose",
+      "options": [
+        "Choose",
+        "Gold",
+        "Silver"
+      ]
+    },
+    {
+      "id": "e4",
+      "parent": null,
+      "role": "combobox",
+      "label": "Row",
+      "visible": true,
+      "enabled": true,
+      "actions": [
+        "select"
+      ],
+      "value": "Choose",
+      "options": [
+        "Choose",
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "id": "e5",
+      "parent": null,
+      "role": "button",
+      "label": "Select seat 07 in row C",
+      "visible": true,
+      "enabled": true,
+      "actions": [
+        "click"
+      ]
+    },
+    {
+      "id": "e6",
+      "parent": null,
+      "role": "button",
+      "label": "Select seat 08 in row C",
+      "visible": true,
+      "enabled": true,
+      "actions": [
+        "click"
+      ]
+    },
+    {
+      "id": "e7",
+      "parent": null,
+      "role": "button",
+      "label": "Select seat 09 in row C",
+      "visible": true,
+      "enabled": true,
+      "actions": [
+        "click"
+      ]
+    },
+    {
+      "id": "e8",
+      "parent": null,
+      "role": "link",
+      "label": "Proceed",
+      "visible": true,
+      "enabled": true,
+      "actions": [
+        "click"
+      ]
+    }
+  ],
+  "content": {
+    "headings": [
+      "h1: Select seats",
+      "h2: Accessibility seat selection"
+    ],
+    "text": [
+      "The seat map is drawn on a canvas, so its seats cannot be read."
+    ],
+    "tables": []
+  },
+  "completeness": {
+    "truncated": false,
+    "omitted": [
+      {
+        "region": "canvas#map 402x202",
+        "reason": "canvas"
+      }
+    ]
+  },
+  "signals": {
+    "payment": {
+      "detected": false,
+      "signals": []
+    },
+    "handover": {
+      "detected": false
+    }
+  },
+  "observed_at": "2026-12-05T00:00:00.000Z"
+}

@@ -1,0 +1,13 @@
+{
+  "action_id": "a8",
+  "status": "stale",
+  "evidence": {
+    "reason": "document_generation changed 3 -> 4"
+  },
+  "next_snapshot_id": null,
+  "error": {
+    "code": "stale_target",
+    "message": "Snapshot s104 is no longer current.",
+    "retryable": false
+  }
+}

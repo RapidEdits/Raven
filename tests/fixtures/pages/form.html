@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Fixture: contact form</title>
+  <style>
+    body { font: 15px system-ui; margin: 24px; }
+    .secret-style::after { content: "STYLE_SECRET_SHOULD_NOT_APPEAR"; display: none; }
+    label { display: block; margin-top: 10px; }
+  </style>
+  <script>window.SCRIPT_SECRET = "SCRIPT_SECRET_SHOULD_NOT_APPEAR";</script>
+</head>
+<body>
+  <h1>Contact us</h1>
+  <p>Fill in the form and press Send. This paragraph is readable page text.</p>
+  <form id="contact" aria-label="Contact form">
+    <input type="hidden" name="csrf" value="HIDDEN_TOKEN_SHOULD_NOT_APPEAR" />
+    <label for="name">Full name</label>
+    <input id="name" name="name" autocomplete="name" />
+    <label>Email address <input id="email" type="email" name="email" /></label>
+    <input id="phone" aria-label="Phone number" type="tel" />
+    <input id="city" placeholder="City" />
+    <label for="password">Password</label>
+    <input id="password" type="password" value="PASSWORD_VALUE_SHOULD_NOT_APPEAR" />
+    <label for="country">Country</label>
+    <select id="country">
+      <option value="">Choose…</option>
+      <option value="in">India</option>
+      <option value="uk">United Kingdom</option>
+      <option value="us">United States</option>
+    </select>
+    <label for="message">Message</label>
+    <textarea id="message"></textarea>
+    <label><input id="terms" type="checkbox" /> I agree to the terms</label>
+    <button id="disabled-btn" type="button" disabled>Archived option</button>
+    <button id="send" type="submit">Send</button>
+  </form>
+  <p id="result" role="status"></p>
+  <script>
+    document.getElementById("contact").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const v = (id) => document.getElementById(id).value;
+      const terms = document.getElementById("terms").checked;
+      document.getElementById("result").textContent =
+        `Submitted: name=${v("name")}; email=${v("email")}; country=${v("country")}; terms=${terms}`;
+    });
+  </script>
+</body>
+</html>

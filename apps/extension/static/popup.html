@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Raven</title>
+  <style>
+    body { font: 13px/1.4 system-ui, sans-serif; margin: 0; width: 520px; background: #111318; color: #e6e8ee; }
+    header { padding: 10px 12px; border-bottom: 1px solid #262a33; display: flex; gap: 8px; align-items: center; }
+    h1 { font-size: 14px; margin: 0 auto 0 0; }
+    button { background: #7c95ff; color: #0b0d12; border: 0; border-radius: 6px; padding: 6px 10px; font-weight: 600; cursor: pointer; }
+    button.secondary { background: #262a33; color: #e6e8ee; }
+    button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+    main { padding: 10px 12px; }
+    #summary { color: #9aa3b5; margin-bottom: 6px; min-height: 18px; }
+    pre, textarea { background: #0b0d12; border: 1px solid #262a33; border-radius: 6px; color: #cfd5e2; font: 11px/1.4 ui-monospace, monospace; }
+    pre { max-height: 300px; overflow: auto; padding: 8px; margin: 0 0 10px; white-space: pre-wrap; word-break: break-word; }
+    textarea { width: 100%; box-sizing: border-box; height: 110px; padding: 8px; }
+    label { display: block; color: #9aa3b5; margin: 6px 0 4px; }
+    .row { display: flex; gap: 8px; margin-top: 6px; }
+    .error { color: #ff8a8a; }
+    #link { margin-bottom: 6px; }
+    .ok { color: #7fe0a0; }
+    .warn { color: #ffc46b; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Raven: page observation</h1>
+    <button id="observe">Observe this tab</button>
+    <button id="copy" class="secondary">Copy JSON</button>
+  </header>
+  <main>
+    <div id="link" role="status" aria-live="polite"></div>
+    <div class="row" id="grant-row"><button id="grant" class="secondary">Allow Raven on all sites…</button></div>
+    <div class="row"><button id="grant-site" class="secondary">Grant this site</button></div>
+    <div id="summary" role="status" aria-live="polite"></div>
+    <pre id="output" tabindex="0" aria-label="Observation JSON"></pre>
+    <label for="request">Action request (uses the latest snapshot ID)</label>
+    <textarea id="request" spellcheck="false"></textarea>
+    <div class="row"><button id="run">Run action</button></div>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>

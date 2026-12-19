@@ -1,0 +1,234 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raven.local/schemas/page-observation.schema.json",
+  "title": "PageObservation",
+  "description": "Compact semantic snapshot extracted by browser code from the live page.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "snapshot_id",
+    "tab_id",
+    "frame_id",
+    "document_generation",
+    "url",
+    "title",
+    "elements",
+    "content",
+    "completeness",
+    "observed_at"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "snapshot_id": {
+      "type": "string"
+    },
+    "tab_id": {
+      "type": "string"
+    },
+    "frame_id": {
+      "type": "string"
+    },
+    "document_generation": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "url": {
+      "type": "string",
+      "maxLength": 2048
+    },
+    "title": {
+      "type": "string",
+      "maxLength": 500
+    },
+    "elements": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "role",
+          "label",
+          "visible",
+          "enabled",
+          "actions"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^e[0-9]+$"
+          },
+          "parent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 2000,
+            "description": "Omitted/null when not permitted (e.g. password fields)."
+          },
+          "visible": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "actions": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "enum": [
+                "fill",
+                "click",
+                "select",
+                "expand",
+                "scroll"
+              ]
+            }
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 200
+          },
+          "submit": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "content": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "headings",
+        "tables"
+      ],
+      "properties": {
+        "headings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "text": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "tables": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "columns",
+              "rows"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "caption": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "columns": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "rows": {
+                "type": "array",
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                }
+              },
+              "truncated": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    },
+    "completeness": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "truncated"
+      ],
+      "properties": {
+        "truncated": {
+          "type": "boolean"
+        },
+        "omitted": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "region",
+              "reason"
+            ],
+            "properties": {
+              "region": {
+                "type": "string"
+              },
+              "reason": {
+                "enum": [
+                  "size_cap",
+                  "cross_origin_frame",
+                  "closed_shadow_root",
+                  "canvas",
+                  "virtualised",
+                  "hidden",
+                  "sensitive"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "signals": {
+      "type": "object", "additionalProperties": false, "required": ["payment", "handover"],
+      "properties": {
+        "payment": {"type": "object", "additionalProperties": false, "required": ["detected", "signals"],
+          "properties": {"detected": {"type": "boolean"}, "signals": {"type": "array", "items": {"type": "string", "maxLength": 200}, "maxItems": 10}}},
+        "handover": {"type": "object", "additionalProperties": false, "required": ["detected"],
+          "properties": {"detected": {"type": "boolean"}, "kind": {"enum": ["sign_in", "otp", "captcha", "terms", "contact"]}, "reason": {"type": "string", "maxLength": 200}}}
+      }
+    },
+    "observed_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

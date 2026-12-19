@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raven.local/schemas/action-request.schema.json",
+  "title": "ActionRequest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "task_id",
+    "action_id",
+    "snapshot_id",
+    "tab_id",
+    "action",
+    "arguments"
+  ],
+  "properties": {
+    "task_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$"
+    },
+    "action_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$"
+    },
+    "snapshot_id": {
+      "type": "string"
+    },
+    "tab_id": {
+      "type": "string"
+    },
+    "action": {
+      "enum": [
+        "observe_page",
+        "expand_region",
+        "navigate",
+        "fill_element",
+        "click_element",
+        "select_option",
+        "scroll_page",
+        "extract_table"
+      ]
+    },
+    "target_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "arguments": {
+      "type": "object"
+    },
+    "approved": {
+      "type": "boolean",
+      "description": "Set by the service only for a click the user approved; the extension refuses commit-control clicks without it."
+    }
+  }
+}

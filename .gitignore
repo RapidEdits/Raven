@@ -1,0 +1,42 @@
+# Dependencies and builds
+node_modules/
+apps/desktop/dist/
+apps/desktop/dist-electron/
+apps/extension/dist/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Secrets and local config (never commit)
+.env
+.env.*
+!.env.example
+service-token
+*.db
+*.db-wal
+*.db-shm
+
+# Generated evidence and user artifacts
+**/tests/evidence/
+
+# Build outputs (installer, frozen service): far too large for git, rebuild with scripts/package.ps1
+apps/desktop/release/
+services/agent/build/
+*.exe
+*.blockmap
+
+# Agent and editor working files
+.superpowers/
+.claude/
+.vscode/
+.idea/
+
+# More secret-shaped files, logs and local data
+*.pem
+*.key
+*.pfx
+*.p12
+*.log
+logs/
+*.sqlite

@@ -1,0 +1,9 @@
+{
+  "action_id": "a7",
+  "status": "succeeded",
+  "evidence": {
+    "field_value": "Office furniture"
+  },
+  "next_snapshot_id": "s105",
+  "error": null
+}

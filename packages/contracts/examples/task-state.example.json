@@ -1,0 +1,8 @@
+{
+  "task_id": "task_01",
+  "chat_id": "c_01",
+  "status": "paused",
+  "reason": "paused by user",
+  "resumable": true,
+  "result": null
+}

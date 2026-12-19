@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raven.local/schemas/checkpoint.schema.json",
+  "title": "Checkpoint",
+  "description": "Persisted task checkpoint. Browser handles and microphone streams are intentionally excluded.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "task_id",
+    "chat_id",
+    "status",
+    "checkpoint_version",
+    "goal",
+    "completed_steps",
+    "next_step",
+    "artifact_refs",
+    "profile_revision",
+    "uncertain_action_ids"
+  ],
+  "properties": {
+    "task_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$"
+    },
+    "chat_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$"
+    },
+    "status": {
+      "enum": [
+        "queued",
+        "running",
+        "waiting_for_user",
+        "paused",
+        "recovering",
+        "completed",
+        "failed",
+        "cancelled"
+      ]
+    },
+    "checkpoint_version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "goal": {
+      "type": "string"
+    },
+    "completed_steps": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "next_step": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "artifact_refs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "profile_revision": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "uncertain_action_ids": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

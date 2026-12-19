@@ -1,0 +1,46 @@
+{
+  "schema_version": "1.0",
+  "snapshot_id": "s104",
+  "tab_id": "t2",
+  "frame_id": "main",
+  "document_generation": 3,
+  "url": "https://example.com/search",
+  "title": "Supplier search",
+  "elements": [
+    {
+      "id": "e1",
+      "parent": null,
+      "role": "textbox",
+      "label": "Search suppliers",
+      "value": "",
+      "visible": true,
+      "enabled": true,
+      "actions": [
+        "fill"
+      ]
+    },
+    {
+      "id": "e2",
+      "parent": null,
+      "role": "button",
+      "label": "Search",
+      "value": null,
+      "visible": true,
+      "enabled": true,
+      "actions": [
+        "click"
+      ]
+    }
+  ],
+  "content": {
+    "headings": [
+      "Suppliers"
+    ],
+    "tables": []
+  },
+  "completeness": {
+    "truncated": false,
+    "omitted": []
+  },
+  "observed_at": "2026-12-01T10:00:00Z"
+}

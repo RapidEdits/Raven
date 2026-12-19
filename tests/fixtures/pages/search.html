@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Fixture: search that navigates</title>
+</head>
+<body>
+  <h1>Encyclopedia</h1>
+  <!-- A real GET form submission to another document (like Wikipedia's search). The harness server delays
+       slow-result.html by 800 ms, longer than the content script's 200 ms settle window. -->
+  <form action="slow-result.html" method="get" role="search" aria-label="Encyclopedia search">
+    <input name="q" aria-label="Search the encyclopedia" />
+    <button type="submit">Search</button>
+  </form>
+</body>
+</html>

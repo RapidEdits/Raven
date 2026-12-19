@@ -1,0 +1,16 @@
+<!doctype html><html><head><title>Fixture: bms-like overlay and late button</title></head><body>
+<h1>Movie</h1>
+<div role="button" tabindex="0" id="book"><span>Book tickets</span></div>
+<div id="overlay" style="position:fixed;inset:15% 15%;z-index:500;background:#fff">
+  <h2>Select language and format</h2><button>2D</button><button>3D</button></div>
+<button id="late">Late button</button><p id="out"></p>
+<button id="bookNow">Book now</button><p id="out2"></p>
+<script>
+  const t0 = performance.now();
+  document.getElementById("late").addEventListener("click", () => {
+    if (performance.now() - t0 < 300) return; document.getElementById("out").textContent = "clicked";
+  });
+  document.getElementById("bookNow").addEventListener("click", () => {
+    if (performance.now() - t0 < 300) return; document.getElementById("out2").textContent = "booked";
+  });
+</script></body></html>

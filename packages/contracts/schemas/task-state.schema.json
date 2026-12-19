@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raven.local/schemas/task-state.schema.json",
+  "title": "TaskState",
+  "description": "A task that has not produced a reply (still running, paused, waiting for the user, stopped or failed).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "task_id",
+    "chat_id",
+    "status",
+    "reason",
+    "resumable"
+  ],
+  "properties": {
+    "task_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$"
+    },
+    "chat_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$"
+    },
+    "status": {
+      "enum": [
+        "queued",
+        "running",
+        "waiting_for_user",
+        "paused",
+        "recovering",
+        "completed",
+        "failed",
+        "cancelled"
+      ]
+    },
+    "reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "resumable": {
+      "type": "boolean"
+    },
+    "result": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "For a stopped task: completed_effects, uncertain_effects, note."
+    }
+  }
+}

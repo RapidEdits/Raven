@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raven.local/schemas/chat-request.schema.json",
+  "title": "ChatRequest",
+  "description": "Typed user request sent to a chat.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "text"
+  ],
+  "properties": {
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 8000
+    },
+    "mode": {
+      "enum": [
+        "act",
+        "desktop",
+        "dictate",
+        "rewrite"
+      ],
+      "default": "act"
+    },
+    "wait": {
+      "type": "boolean",
+      "default": true,
+      "description": "true: answer when the task ends or pauses. false: return 202 with the task id at once."
+    }
+  }
+}

@@ -1,0 +1,71 @@
+{
+  "schema_version": "1.0",
+  "snapshot_id": "snap-fixture",
+  "tab_id": "7",
+  "frame_id": "0",
+  "document_generation": 0,
+  "url": "https://fixture.test/booking-signin.html",
+  "title": "Fixture: booking sign-in",
+  "elements": [
+    {
+      "id": "e1",
+      "parent": null,
+      "role": "dialog",
+      "label": "Enter OTP One-time code Verify",
+      "visible": true,
+      "enabled": true,
+      "actions": []
+    },
+    {
+      "id": "e2",
+      "parent": "e1",
+      "role": "textbox",
+      "label": "One-time code",
+      "visible": true,
+      "enabled": true,
+      "actions": [
+        "fill"
+      ],
+      "value": null
+    },
+    {
+      "id": "e3",
+      "parent": "e1",
+      "role": "button",
+      "label": "Verify",
+      "visible": true,
+      "enabled": true,
+      "actions": [
+        "click"
+      ]
+    }
+  ],
+  "content": {
+    "headings": [
+      "h2: Enter OTP"
+    ],
+    "text": [],
+    "tables": []
+  },
+  "completeness": {
+    "truncated": false,
+    "omitted": [
+      {
+        "region": "textbox \"One-time code\" value",
+        "reason": "sensitive"
+      }
+    ]
+  },
+  "signals": {
+    "payment": {
+      "detected": false,
+      "signals": []
+    },
+    "handover": {
+      "detected": true,
+      "kind": "otp",
+      "reason": "One-time code needed"
+    }
+  },
+  "observed_at": "2026-12-05T00:00:00.000Z"
+}

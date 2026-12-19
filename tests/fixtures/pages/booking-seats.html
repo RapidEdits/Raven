@@ -1,0 +1,24 @@
+<!doctype html><html><head><title>Fixture: booking seats</title></head><body>
+<h1>Select seats</h1>
+<canvas id="map" width="400" height="200" style="border:1px solid #888"></canvas>
+<p>The seat map is drawn on a canvas, so its seats cannot be read.</p>
+<button id="open">Open accessibility seat selection</button>
+<section id="a11y" hidden>
+  <h2>Accessibility seat selection</h2>
+  <label>Quantity <select name="qty"><option value="">Choose</option><option>1</option><option>2</option><option>3</option></select></label>
+  <label>Category <select name="cat"><option value="">Choose</option><option>Gold</option><option>Silver</option></select></label>
+  <label>Row <select name="row"><option value="">Choose</option><option>A</option><option>B</option><option>C</option></select></label>
+  <div>
+    <button class="seat">Select seat 07 in row C</button>
+    <button class="seat">Select seat 08 in row C</button>
+    <button class="seat">Select seat 09 in row C</button>
+  </div>
+  <p id="chosen"></p>
+  <a href="booking-signin.html" id="go">Proceed</a>
+</section>
+<script>
+  document.getElementById("open").addEventListener("click", () => { document.getElementById("a11y").hidden = false; });
+  for (const b of document.querySelectorAll(".seat")) b.addEventListener("click", () => {
+    document.getElementById("chosen").textContent += b.textContent + ". ";
+  });
+</script></body></html>

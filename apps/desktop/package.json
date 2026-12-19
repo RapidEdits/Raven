@@ -1,0 +1,69 @@
+{
+  "name": "@raven/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Raven desktop shell (Electron + React).",
+  "main": "dist-electron/main.cjs",
+  "scripts": {
+    "build:renderer": "vite build",
+    "build:electron": "vite build --config vite.electron.config.mts",
+    "build": "npm run build:renderer && npm run build:electron",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "start": "electron .",
+    "dev": "npm run build && electron .",
+    "dist": "npm run build && electron-builder --win nsis"
+  },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.0",
+    "electron": "45.5.0",
+    "electron-builder": "^26.18.0",
+    "typescript": "5.9.3",
+    "vite": "8.4.0"
+  },
+  "author": "Raven",
+  "build": {
+    "appId": "dev.raven.desktop",
+    "productName": "Raven",
+    "copyright": "Raven",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/renderer/**",
+      "dist-electron/*.cjs",
+      "build/icon.png",
+      "dist-electron/*.js",
+      "package.json",
+      "!node_modules/**"
+    ],
+    "extraResources": [
+      {
+        "from": "../../services/agent/build/dist/raven-agent",
+        "to": "raven-agent"
+      }
+    ],
+    "asar": true,
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Raven",
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "Raven-Setup-${version}.exe"
+    }
+  }
+}

@@ -1,0 +1,71 @@
+{
+  "schema_version": "1.0",
+  "snapshot_id": "snap-fixture",
+  "tab_id": "7",
+  "frame_id": "0",
+  "document_generation": 0,
+  "url": "https://fixture.test/booking-payment.html",
+  "title": "Fixture: booking payment",
+  "elements": [
+    {
+      "id": "e1",
+      "parent": null,
+      "role": "textbox",
+      "label": "Card number",
+      "visible": true,
+      "enabled": true,
+      "actions": [
+        "fill"
+      ],
+      "value": null
+    },
+    {
+      "id": "e2",
+      "parent": null,
+      "role": "button",
+      "label": "Pay ₹1,200",
+      "visible": true,
+      "enabled": true,
+      "actions": [
+        "click"
+      ]
+    }
+  ],
+  "content": {
+    "headings": [
+      "h1: Payment options"
+    ],
+    "text": [
+      "Total ₹1,200 for C7, C8"
+    ],
+    "tables": []
+  },
+  "completeness": {
+    "truncated": false,
+    "omitted": [
+      {
+        "region": "iframe https://api.razorpay.com",
+        "reason": "cross_origin_frame"
+      },
+      {
+        "region": "textbox \"Card number\" value",
+        "reason": "sensitive"
+      }
+    ]
+  },
+  "signals": {
+    "payment": {
+      "detected": true,
+      "signals": [
+        "field:cc-number",
+        "iframe:razorpay.com",
+        "button:pay",
+        "heading:payment_options"
+      ]
+    },
+    "handover": {
+      "detected": false
+    }
+  },
+  "observed_at": "2026-12-05T00:00:00.000Z"
+}

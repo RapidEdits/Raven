@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Fixture: laptop comparison</title>
+</head>
+<body>
+  <h1>Laptops</h1>
+  <table id="laptops">
+    <caption>Laptop prices</caption>
+    <thead><tr><th>Model</th><th>Price (INR)</th><th>Weight (kg)</th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+  <table id="small">
+    <tr><th>Plan</th><th>Storage</th></tr>
+    <tr><td>Basic</td><td>50 GB</td></tr>
+    <tr><td>Pro</td><td></td></tr>
+  </table>
+  <script>
+    const body = document.getElementById("rows");
+    for (let i = 1; i <= 120; i++) {
+      const tr = document.createElement("tr");
+      tr.innerHTML = `<td>Model ${i}</td><td>${40000 + i * 500}</td><td>${(1 + i / 100).toFixed(2)}</td>`;
+      body.appendChild(tr);
+    }
+  </script>
+</body>
+</html>

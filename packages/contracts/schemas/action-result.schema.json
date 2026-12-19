@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raven.local/schemas/action-result.schema.json",
+  "title": "ActionResult",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "action_id",
+    "status",
+    "evidence",
+    "next_snapshot_id",
+    "error"
+  ],
+  "properties": {
+    "action_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$"
+    },
+    "status": {
+      "enum": [
+        "succeeded",
+        "failed",
+        "blocked",
+        "stale",
+        "uncertain"
+      ]
+    },
+    "evidence": {
+      "type": "object"
+    },
+    "next_snapshot_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "error": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "error.schema.json#/properties/error"
+        }
+      ]
+    }
+  }
+}

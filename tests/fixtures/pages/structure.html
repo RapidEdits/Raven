@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Fixture: structure edge cases</title>
+  <style>
+    body { font: 15px system-ui; margin: 24px; }
+    #overlay-wrap { position: relative; width: 200px; height: 40px; }
+    #covered { position: absolute; inset: 0; }
+    #overlay { position: absolute; inset: 0; background: rgba(0,0,0,.6); }
+    .gone { display: none; }
+    #far { margin-top: 3000px; }
+  </style>
+</head>
+<body>
+  <h1>Structure</h1>
+  <h2>Shadow DOM</h2>
+  <shadow-card id="card"></shadow-card>
+
+  <h2>Frames</h2>
+  <iframe id="same" title="Same-origin frame" srcdoc="<label>Frame field <input id='inner'></label>"></iframe>
+  <iframe id="cross" title="Cross-origin frame"></iframe>
+
+  <h2>Canvas</h2>
+  <canvas id="chart" width="300" height="120"></canvas>
+
+  <h2>Disclosure</h2>
+  <details id="more"><summary>More options</summary><button id="hidden-in-details">Inner action</button></details>
+  <button id="toggle" aria-expanded="false" aria-controls="panel">Show panel</button>
+  <div id="panel" hidden><a href="#panel-link">Panel link</a></div>
+
+  <h2>Hidden and covered</h2>
+  <div class="gone"><button>Invisible one</button><input aria-label="Invisible input" /></div>
+  <div id="overlay-wrap"><button id="covered">Covered button</button><div id="overlay"></div></div>
+
+  <h2>Virtualised list</h2>
+  <ul id="virtual" aria-label="Results">
+    <li aria-setsize="1000" aria-posinset="1">Result 1</li>
+    <li aria-setsize="1000" aria-posinset="2">Result 2</li>
+    <li aria-setsize="1000" aria-posinset="3">Result 3</li>
+  </ul>
+
+  <h2>Dialog</h2>
+  <button id="open-dialog" type="button">Open dialog</button>
+  <dialog id="dlg" aria-label="Confirm"><p>Are you sure?</p><button id="dlg-ok">Confirm</button></dialog>
+
+  <h2>Dynamic</h2>
+  <div id="dyn"><button id="replace-me" type="button">Old button</button></div>
+  <button id="replace" type="button">Replace content</button>
+  <ul id="lazy"><li>Item 1</li><li>Item 2</li></ul>
+
+  <button id="far" type="button">Far below</button>
+  <div id="sentinel" style="height: 10px"></div>
+
+  <script>
+    customElements.define("shadow-card", class extends HTMLElement {
+      constructor() {
+        super();
+        this.attachShadow({ mode: "open" }).innerHTML =
+          `<p>Inside shadow</p><button id="shadow-btn">Shadow action</button><span id="shadow-out"></span>`;
+        this.shadowRoot.getElementById("shadow-btn").addEventListener("click", () => {
+          this.shadowRoot.getElementById("shadow-out").textContent = "shadow clicked";
+        });
+      }
+    });
+    const xo = new URLSearchParams(location.search).get("xo");
+    if (xo) document.getElementById("cross").src = `http://127.0.0.1:${xo}/form.html`;
+
+    const ctx = document.getElementById("chart").getContext("2d");
+    ctx.fillRect(10, 10, 100, 80);
+
+    document.getElementById("toggle").addEventListener("click", (e) => {
+      const open = e.currentTarget.getAttribute("aria-expanded") === "true";
+      e.currentTarget.setAttribute("aria-expanded", String(!open));
+      document.getElementById("panel").hidden = open;
+    });
+    document.getElementById("open-dialog").addEventListener("click", () => document.getElementById("dlg").showModal());
+    document.getElementById("dlg-ok").addEventListener("click", () => document.getElementById("dlg").close());
+    document.getElementById("replace").addEventListener("click", () => {
+      document.getElementById("dyn").innerHTML = `<button id="replace-me" type="button">New button</button>`;
+    });
+
+    // Lazy loading: more items appear when the sentinel scrolls into view.
+    let n = 2;
+    new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting) && n < 6) {
+        for (let i = 0; i < 2; i++) {
+          const li = document.createElement("li");
+          li.innerHTML = `<a href="#item-${++n}">Loaded item ${n}</a>`;
+          document.getElementById("lazy").appendChild(li);
+        }
+      }
+    }).observe(document.getElementById("sentinel"));
+  </script>
+</body>
+</html>

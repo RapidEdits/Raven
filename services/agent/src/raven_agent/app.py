@@ -1,0 +1,515 @@
+"""FastAPI application: authenticated local API for chats and typed requests."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Any, Literal
+
+from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+
+from . import __version__
+from . import cursor, motion_import, video_edit
+from .auth import load_or_create_token, token_matches
+from .bridge import BrowserBridge
+from .voice.cleanup import clean, clean_with_model
+from .tasks import NotResumable, TaskBusy, TaskRunner, checkpoint_contract
+from .documents.model import Document, preview
+from .documents.store import DocumentStore
+from .motion_graphics import MotionError
+from .config import Settings, clear_openai, load_openai_api_key, load_openai_model, save_openai
+from .contracts import ArtifactRef, ChatDetail, ChatReply, ChatRequest, ChatSummary, CreateChat, Usage
+from .db import connect, migrate
+from .providers import build_provider
+from .providers.base import Message, ModelProvider, ProviderError, ProviderRequest
+from .store import NotFound, Store
+
+log = logging.getLogger("raven.agent")
+
+
+class ApprovalBody(BaseModel):
+    decision: Literal["approve", "deny"]
+
+
+class FootageBody(BaseModel):
+    path: str = Field(min_length=1, max_length=2048)
+
+
+class OpenAIKey(BaseModel):
+    key: str = Field(min_length=20, max_length=400)
+
+
+@dataclass
+class ApiError(Exception):
+    status: int
+    code: str
+    message: str
+    retryable: bool = False
+    task_id: str | None = None
+
+
+def _err(status: int, code: str, message: str, *, retryable: bool = False, task_id: str | None = None) -> JSONResponse:
+    return JSONResponse(status_code=status, content={"error": {
+        "code": code, "message": message, "retryable": retryable, "task_id": task_id}})
+
+
+def create_app(settings: Settings, *, provider: ModelProvider | None = None) -> FastAPI:
+    conn = connect(settings.db_path)
+    applied = migrate(conn)
+    if applied:
+        log.info("applied migrations: %s", ", ".join(applied))
+    store = Store(conn)
+    token = load_or_create_token(settings.data_dir)
+
+    provider_error: ProviderError | None = None
+    if provider is None:
+        try:
+            provider = build_provider(settings)
+        except ProviderError as exc:
+            # Start anyway so the UI can show the configuration problem; requests fail with this error.
+            provider_error = exc
+            log.warning("model provider not ready: %s", exc.message)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        if settings.desktop_control:
+            cursor.release(force=True)  # a crash mid-task may have left Raven's pointer on: give the user theirs back
+        yield
+        cursor.release()
+        # Graceful shutdown: running tasks pause at their next safe point and stay resumable.
+        if hasattr(_app.state, "voice_stop"):
+            _app.state.voice_stop()
+        await _app.state.runner.shutdown()
+
+    app = FastAPI(title="Raven agent service", version=__version__, docs_url=None, redoc_url=None, openapi_url=None,
+                  lifespan=lifespan)
+    app.state.settings = settings
+    app.state.store = store
+    bridge = BrowserBridge()
+    app.state.bridge = bridge
+    docs = DocumentStore(store, settings.data_dir)
+    app.state.docs = docs
+    runner = TaskRunner(settings, store, docs, bridge, lambda: provider)
+    app.state.runner = runner
+    for item in runner.recover():  # tasks a previous process left running: reconcile, make resumable
+        log.warning("recovered task %s (needs user: %s)", item["task_id"], item["needs_user"])
+
+    @app.exception_handler(ApiError)
+    async def _api_error(_: Request, exc: ApiError) -> JSONResponse:
+        return _err(exc.status, exc.code, exc.message, retryable=exc.retryable, task_id=exc.task_id)
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation(_: Request, exc: RequestValidationError) -> JSONResponse:
+        first = exc.errors()[0] if exc.errors() else {}
+        loc = ".".join(str(p) for p in first.get("loc", []) if p != "body")
+        return _err(422, "invalid_request", f"{loc}: {first.get('msg', 'invalid')}".strip(": "))
+
+    @app.exception_handler(HTTPException)
+    async def _http(_: Request, exc: HTTPException) -> JSONResponse:
+        return _err(exc.status_code, "http_error", str(exc.detail))
+
+    def require_auth(request: Request) -> None:
+        if not token_matches(token, request.headers.get("authorization")):
+            raise ApiError(401, "unauthorized", "Missing or invalid service token.")
+
+    @app.get("/health")
+    async def health() -> dict:
+        # Unauthenticated liveness probe: intentionally contains no user data or configuration.
+        return {"status": "ok", "service": "raven-agent", "version": __version__}
+
+    auth = [Depends(require_auth)]
+
+    @app.get("/status", dependencies=auth)
+    async def status() -> dict:
+        return {
+            "provider": provider.name if provider else settings.provider,
+            "model": provider.model if provider else settings.configured_model,
+            "simulated": bool(provider and provider.simulated),
+            "ready": provider is not None,
+            "desktop_control": settings.desktop_control and provider is not None and not provider.simulated,
+            "problem": provider_error.message if provider_error else None,
+            # Gemini only: configured primary model and request counters (network, deduped, retries,
+            # rate_limited, model_switches). "model" above is the model currently in use.
+            "primary_model": getattr(provider, "primary_model", None),
+            "request_stats": dict(getattr(provider, "stats", None) or {}),
+            "browser": bridge.info(),
+            # D078: whether the user saved an OpenAI key, and the model it unlocked. Never the key itself.
+            "openai": {"configured": bool(load_openai_api_key()), "model": load_openai_model()},
+        }
+
+    def _rebuild() -> None:
+        nonlocal provider, provider_error
+        try:
+            provider, provider_error = build_provider(settings), None
+        except ProviderError as exc:
+            provider, provider_error = None, exc
+
+    @app.post("/settings/openai-key", dependencies=auth)
+    async def set_openai_key(body: OpenAIKey) -> dict:
+        import httpx
+
+        key = body.key.strip()
+        if any(c.isspace() for c in key) or not key.startswith("sk-"):
+            raise ApiError(400, "openai_key_invalid", "That does not look like an OpenAI API key (it starts with sk-).")
+        try:
+            async with httpx.AsyncClient(timeout=20) as client:
+                reply = await client.get(f"{settings.openai_base_url}/models", headers={"Authorization": f"Bearer {key}"})
+        except httpx.HTTPError as exc:
+            raise ApiError(502, "openai_unreachable", f"Raven could not reach OpenAI ({type(exc).__name__}).",
+                           retryable=True) from exc
+        if reply.status_code in (401, 403):
+            raise ApiError(400, "openai_key_rejected", "OpenAI did not accept this key.")
+        if reply.status_code != 200:
+            raise ApiError(502, "openai_unreachable", f"OpenAI answered {reply.status_code} while checking the key.",
+                           retryable=True)
+        ids = sorted(m.get("id", "") for m in reply.json().get("data", []))
+        wanted = settings.openai_model
+        model = wanted if wanted in ids else next((i for i in ids if "luna" in i.lower()), None)
+        if model is None:
+            similar = [i for i in ids if i.startswith("gpt-6")][:6] or ids[:6]
+            raise ApiError(400, "openai_model_unavailable", f"This key cannot use {wanted}. It can use: "
+                           + (", ".join(similar) or "no models") + ".")
+        save_openai(key, model)
+        _rebuild()
+        return {"model": model, "provider": provider.name if provider else None,
+                "problem": provider_error.message if provider_error else None}
+
+    @app.post("/settings/openai-key/remove", dependencies=auth)
+    async def remove_openai_key() -> dict:
+        clear_openai()
+        _rebuild()
+        return {"provider": provider.name if provider else None}
+
+    @app.websocket("/browser/connect")
+    async def browser_connect(ws: WebSocket) -> None:
+        # The native-messaging host is the only client. Same per-install token as every other route;
+        # a web page cannot open this socket usefully because it cannot read the token.
+        if not token_matches(token, ws.headers.get("authorization")):
+            await ws.close(code=4401)
+            return
+        await bridge.serve(ws)
+
+    @app.get("/chats", dependencies=auth, response_model=list[ChatSummary])
+    async def list_chats() -> list[dict]:
+        return store.list_chats()
+
+    @app.post("/chats", dependencies=auth, response_model=ChatSummary, status_code=201)
+    async def create_chat(body: CreateChat) -> dict:
+        return store.create_chat(body.title)
+
+    @app.get("/chats/{chat_id}", dependencies=auth, response_model=ChatDetail)
+    async def get_chat(chat_id: str) -> dict:
+        try:
+            return store.get_chat(chat_id)
+        except NotFound:
+            raise ApiError(404, "chat_not_found", "No such chat.")
+
+    @app.get("/chats/{chat_id}/documents", dependencies=auth)
+    async def chat_documents(chat_id: str) -> list[dict]:
+        try:
+            store.get_chat(chat_id)
+        except NotFound:
+            raise ApiError(404, "chat_not_found", "No such chat.")
+        return docs.list_for_chat(chat_id)
+
+    @app.get("/chats/{chat_id}/footage", dependencies=auth)
+    async def get_footage(chat_id: str) -> dict | None:
+        attached = docs.footage(chat_id)
+        if attached is None:
+            return None
+        root, clips = attached
+        return {"name": root.name, "count": len(clips)}
+
+    @app.post("/chats/{chat_id}/footage", dependencies=auth, status_code=201)
+    async def attach_footage(chat_id: str, body: FootageBody) -> dict:
+        try:
+            store.get_chat(chat_id)
+            root, clips = await asyncio.to_thread(video_edit.scan_folder, body.path)
+            docs.attach_footage(chat_id, root, clips)
+        except NotFound:
+            raise ApiError(404, "chat_not_found", "No such chat.")
+        except video_edit.VideoError as exc:
+            raise ApiError(422, "invalid_footage", str(exc)) from exc
+        return {"name": root.name, "count": len(clips)}
+
+    @app.post("/chats/{chat_id}/after-effects", dependencies=auth, status_code=201)
+    async def import_after_effects(chat_id: str, filename: str, request: Request) -> dict:
+        if not motion_import.valid_filename(filename):
+            raise ApiError(422, "invalid_project", "Choose a local .aep project.")
+        try:
+            store.get_chat(chat_id)
+        except NotFound:
+            raise ApiError(404, "chat_not_found", "No such chat.")
+        with TemporaryDirectory(prefix="raven-aep-import-", ignore_cleanup_errors=True) as directory:
+            folder = Path(directory)
+            source = folder / "source.aep"
+            size = 0
+            with source.open("wb") as handle:
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    if size > motion_import.MAX_PROJECT_BYTES:
+                        raise ApiError(413, "file_too_large", "The AEP must be at most 64 MiB.")
+                    handle.write(chunk)
+            if not motion_import.is_aep(source):
+                raise ApiError(422, "invalid_project", "The file is not a native After Effects project.")
+            try:
+                model = await asyncio.to_thread(motion_import.inspect_project, folder, filename)
+                saved = docs.import_motion(chat_id, model, folder)
+            except MotionError as exc:
+                raise ApiError(422, exc.code, str(exc)) from exc
+            except NotFound:
+                raise ApiError(404, "chat_not_found", "No such chat.")
+        return {key: saved[key] for key in ("id", "title", "version")}
+
+    @app.get("/documents/{doc_id}", dependencies=auth)
+    async def get_document(doc_id: str, version: int | None = None) -> dict:
+        try:
+            info = docs.get(doc_id, version)
+        except NotFound:
+            raise ApiError(404, "document_not_found", "No such document or version.")
+        # Only the local desktop uses these absolute paths and integrity flags.
+        response = {**info, "abs_path": str(docs.abs_path(info)), "file_ok": docs.file_ok(info)}
+        if info["format"] == "aep":
+            model = info["model"]
+            notes = None
+            if model.get("origin") == "native_project":
+                response["origin"] = "native_project"
+                master = next((c for c in model["compositions"] if c["id"] == model["master"]), model["compositions"][0])
+                summary = (f"{master['width']} × {master['height']} · {master['fps']:g} fps · "
+                           f"{master['seconds']:g} s · {len(model['compositions']) - 1} section compositions")
+                notes = "\n".join(f"{sec['name']} · {sec.get('start', 0):g} s · {len(sec['layers'])} layers"
+                                   + (f" · {sec['note']}" if sec.get("note") else "")
+                                   for sec in model["spec"]["sections"])
+            elif model.get("origin") == "imported":
+                response["origin"] = "imported"
+                comps = model["compositions"]
+                summary = f"{model['filename']} · {len(comps)} composition{'s' if len(comps) != 1 else ''}"
+                if len(comps) == 1:
+                    summary += f" · {comps[0]['seconds']:g} s"
+            else:
+                summary = (f"{model['width']} × {model['height']} · {model['fps']} fps · "
+                           f"{model['seconds']:g} s · {len(model['layers'])} layers")
+                if model.get("frames") is not None:
+                    summary = f"{summary} · {model['frames']} frames"
+                    notes = "\n".join(f"Frame {join['frame']} · {join['applied'].replace('_', ' ')}. "
+                                      f"{join['reason']} {join['fallback']}".rstrip()
+                                      for join in model["joins"] if join["applied"] != "cut" or join["fallback"])
+            response["preview"] = {"title": info["title"], "notes": notes, "sources": [], "tables": [], "summary": summary}
+            if info.get("render_path"):
+                response.update(render_abs_path=str(docs.abs_path(info, render=True)),
+                                render_ok=docs.file_ok(info, render=True))
+        elif info["format"] == "mp4":
+            model = info["model"]
+            summary = (f"{model['width']} × {model['height']} · {model['fps']} fps · {model['seconds']:.1f} s · "
+                       f"{len(model['cuts'])} segments")
+            response["preview"] = {"title": info["title"], "notes": model["grade"]["reason"], "sources": [],
+                                   "tables": [], "summary": summary}
+        else:
+            response["preview"] = preview(Document.model_validate(info["model"]))
+        return response
+
+    def task_state(task: dict) -> dict:
+        return {"task_id": task["id"], "chat_id": task["chat_id"], "status": task["status"],
+                "reason": task["status_reason"], "resumable": task["status"] in ("paused", "waiting_for_user"),
+                "result": task.get("result")}
+
+    def task_response(task_id: str):
+        """A finished task becomes a ChatReply; a failed one an error; anything else a 202 TaskState."""
+        task = store.get_task(task_id)
+        status_ = task["status"]
+        if status_ == "completed":
+            res = task.get("result") or {}
+            msg = store.get_message(res["message_id"])
+            return ChatReply(
+                chat_id=task["chat_id"], task_id=task_id, message_id=msg["id"], text=msg["text"], provider=msg["provider"],
+                model=msg["model"], simulated=bool(msg["simulated"]),
+                usage=Usage(input_tokens=msg["input_tokens"], output_tokens=msg["output_tokens"]),
+                browser_steps=res.get("browser_steps", 0), artifacts=[ArtifactRef(**a) for a in res.get("artifacts", [])])
+        if status_ == "failed":
+            err = (task.get("result") or {}).get("error") or {}
+            code = err.get("code") or (task["status_reason"] or "internal").split(":")[0]
+            message = err.get("message") or task["status_reason"] or "The task failed."
+            kind = code.removeprefix("provider_")
+            http = {"timeout": 504, "rate_limited": 429, "config": 503, "auth": 502}.get(kind, 500 if code.startswith("internal") else 502)
+            raise ApiError(http, code if code.replace("_", "").isalpha() else "task_failed", message,
+                           retryable=bool(err.get("retryable")), task_id=task_id)
+        return JSONResponse(status_code=202, content=task_state(task))
+
+    @app.post("/voice/clean", dependencies=auth)
+    async def voice_clean(body: dict) -> dict:
+        """Clean a transcript. Returns the raw text too, so the UI can always restore the original."""
+        raw = body.get("text")
+        if not isinstance(raw, str) or not 1 <= len(raw) <= 8000:
+            raise ApiError(422, "invalid_request", "text must be 1-8000 characters.")
+        r = await clean_with_model(raw, provider) if body.get("use_model") and provider is not None else clean(raw)
+        return {"raw": r.raw, "text": r.text, "changed": r.changed, "changes": r.changes, "method": r.method,
+                "problems": r.problems}
+
+    voice: dict[str, Any] = {}
+
+    def voice_status() -> dict:
+        driver = voice.get("driver")
+        return {"listening": "listener" in voice, "chat_id": driver.chat_id if driver else None,
+                "partial": driver.partial if driver else "", "task_id": driver.task if driver else None,
+                "events": [{k: e[k] for k in ("kind", "text", "task_id")} for e in (driver.log[-10:] if driver else [])]}
+
+    def voice_stop() -> None:
+        if listener := voice.pop("listener", None):
+            listener.stop()
+
+    @app.post("/voice/start", dependencies=auth)
+    async def voice_start(body: dict) -> dict:
+        """Listen on the microphone. Speech starts, steers and stops tasks in the chat (Skydive S6); audio stays local."""
+        from .voice.live import Listener, VoiceDriver
+        from .voice.stt import Transcriber, model_location
+
+        mode = body.get("mode", "desktop")
+        if mode not in ("desktop", "act"):
+            raise ApiError(422, "invalid_request", "mode must be desktop or act.")
+        chat_id = body.get("chat_id") or store.create_chat("Voice")["id"]
+        try:
+            store.get_chat(chat_id)
+        except NotFound:
+            raise ApiError(404, "chat_not_found", "No such chat.")
+        voice_stop()
+        if "transcriber" not in voice:
+            try:
+                from faster_whisper import WhisperModel
+
+                model = await asyncio.to_thread(WhisperModel, model_location(settings.data_dir, settings.stt_model), device="cpu", compute_type="int8",
+                                                local_files_only=True)
+            except Exception as exc:  # missing model files or audio libraries: say so, keep the service up
+                raise ApiError(503, "voice_unavailable", f"Local speech-to-text could not load: {exc}")
+            voice["transcriber"] = Transcriber(model)
+        loop = asyncio.get_running_loop()
+        voice["driver"] = driver = VoiceDriver(runner, chat_id, mode)
+        listener = Listener(voice["transcriber"], driver, lambda fn: loop.call_soon_threadsafe(fn))
+        try:
+            listener.start_microphone()
+        except Exception as exc:
+            listener.stop()
+            raise ApiError(503, "microphone_unavailable", f"The microphone could not be opened: {exc}")
+        voice["listener"] = listener
+        return voice_status()
+
+    @app.post("/voice/stop", dependencies=auth)
+    async def voice_stop_route() -> dict:
+        voice_stop()
+        return voice_status()
+
+    @app.get("/voice", dependencies=auth)
+    async def voice_get() -> dict:
+        return voice_status()
+
+    app.state.voice_stop = voice_stop
+
+    @app.get("/tasks/{task_id}", dependencies=auth)
+    async def get_task(task_id: str) -> dict:
+        try:
+            task = store.get_task(task_id)
+        except NotFound:
+            raise ApiError(404, "task_not_found", "No such task.")
+        return {**task, "resumable": task["status"] in ("paused", "waiting_for_user"),
+                "checkpoints": [{k: v for k, v in c.items() if k != "has_state"} for c in store.checkpoints(task_id)]}
+
+    @app.get("/tasks/{task_id}/checkpoint", dependencies=auth)
+    async def get_checkpoint(task_id: str) -> dict:
+        try:
+            return checkpoint_contract(store, task_id)
+        except NotFound:
+            raise ApiError(404, "task_not_found", "No such task.")
+
+    @app.get("/chats/{chat_id}/tasks", dependencies=auth)
+    async def chat_tasks(chat_id: str, active: bool = True) -> list[dict]:
+        statuses = ("running", "paused", "waiting_for_user", "recovering") if active else (
+            "queued", "running", "paused", "waiting_for_user", "recovering", "completed", "failed", "cancelled")
+        return [task_state({**t, "result": None}) for t in store.tasks_with_status(statuses, chat_id)]
+
+    @app.get("/events", dependencies=auth)
+    async def events(after: int = 0, task_id: str | None = None, chat_id: str | None = None) -> dict:
+        # Every event has a sequence number; a client that reconnects asks for events after the last one it saw.
+        items = store.events_after(max(0, after), task_id=task_id, chat_id=chat_id)
+        return {"events": items, "last_seq": items[-1]["seq"] if items else after}
+
+    @app.post("/tasks/{task_id}/pause", dependencies=auth, status_code=202)
+    async def pause_task(task_id: str) -> dict:
+        try:
+            status_ = store.task_status(task_id)
+        except NotFound:
+            raise ApiError(404, "task_not_found", "No such task.")
+        if not runner.pause(task_id):
+            raise ApiError(409, "task_not_running", f"The task is {status_}, not running.")
+        return {"task_id": task_id, "status": "pausing",
+                "note": "Raven stops at the next safe point; an action already running is allowed to finish."}
+
+    @app.post("/tasks/{task_id}/cancel", dependencies=auth, status_code=202)
+    async def cancel_task(task_id: str) -> dict:
+        try:
+            status_ = store.task_status(task_id)
+        except NotFound:
+            raise ApiError(404, "task_not_found", "No such task.")
+        if not runner.cancel(task_id):
+            raise ApiError(409, "task_not_active", f"The task is {status_}; there is nothing to stop.")
+        return {"task_id": task_id, "status": "stopping",
+                "note": "Stopping does not undo changes already made in the browser or saved documents."}
+
+    @app.post("/tasks/{task_id}/resume", dependencies=auth)
+    async def resume_task(task_id: str, wait: bool = True):
+        try:
+            runner.resume(task_id)
+        except NotFound:
+            raise ApiError(404, "task_not_found", "No such task.")
+        except NotResumable as exc:
+            if str(exc) == "approval_pending":
+                raise ApiError(409, "approval_pending", "This task is waiting for your approval: use Approve or Deny.")
+            raise ApiError(409, "task_not_resumable", f"The task is {exc}; only paused or waiting tasks can resume.")
+        except TaskBusy as exc:
+            raise ApiError(409, "task_in_progress", "Another task is running in this chat.", task_id=str(exc))
+        if not wait:
+            return JSONResponse(status_code=202, content=task_state(store.get_task(task_id)))
+        await runner.wait(task_id)
+        return task_response(task_id)
+
+    @app.post("/tasks/{task_id}/approval", dependencies=auth, status_code=202)
+    async def approve_task(task_id: str, body: ApprovalBody):
+        try:
+            runner.resume(task_id, decision=body.decision)
+        except NotFound:
+            raise ApiError(404, "task_not_found", "No such task.")
+        except NotResumable as exc:
+            raise ApiError(409, "not_waiting_for_approval", f"The task is not waiting for an approval ({exc}).")
+        except TaskBusy as exc:
+            raise ApiError(409, "task_in_progress", "Another task is running in this chat.", task_id=str(exc))
+        return {"task_id": task_id}
+
+    @app.post("/chats/{chat_id}/messages", dependencies=auth, response_model=ChatReply)
+    async def send_message(chat_id: str, body: ChatRequest):
+        if provider is None:
+            assert provider_error is not None
+            try:
+                store.get_chat(chat_id)
+                task_id, _ = store.begin_request(chat_id, body.text, body.mode)
+            except NotFound:
+                raise ApiError(404, "chat_not_found", "No such chat.")
+            store.fail_request(task_id, f"provider_config: {provider_error.message}")
+            raise ApiError(503, "provider_config", provider_error.message, task_id=task_id)
+        try:
+            task_id = runner.start(chat_id, body.text, body.mode)
+        except NotFound:
+            raise ApiError(404, "chat_not_found", "No such chat.")
+        except TaskBusy as exc:
+            raise ApiError(409, "task_in_progress", "Another task is still running in this chat; pause or stop it first.",
+                           task_id=str(exc))
+        if not body.wait:
+            return JSONResponse(status_code=202, content=task_state(store.get_task(task_id)))
+        await runner.wait(task_id)
+        return task_response(task_id)
+
+    return app

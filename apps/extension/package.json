@@ -1,0 +1,22 @@
+{
+  "name": "@raven/extension",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Raven Chrome MV3 extension: semantic page observation, element registry, validated actions.",
+  "type": "module",
+  "scripts": {
+    "build": "vite build --mode content && vite build --mode background && vite build --mode popup",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "npm run build && vitest run"
+  },
+  "devDependencies": {
+    "@types/chrome": "0.3.9",
+    "@types/node": "24.19.4",
+    "ajv": "8.20.0",
+    "ajv-formats": "3.0.1",
+    "playwright-core": "1.65.1",
+    "typescript": "5.9.3",
+    "vite": "8.4.0",
+    "vitest": "5.1.2"
+  }
+}

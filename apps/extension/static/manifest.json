@@ -1,0 +1,33 @@
+{
+  "manifest_version": 3,
+  "name": "Raven",
+  "version": "0.1.0",
+  "description": "Raven browser observation and validated actions (development build). Acts only in tabs Raven opens.",
+  "minimum_chrome_version": "120",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAst5zf8vKK8LOcnxyIi3o9DTSrilX8BZJIrScu4a7TloIHXCjWTjh3cyZohIRXvTZFZ8v2bYWbPZAZCV7ANC2ga18dzIhDcuyFmLQVxhRYWCuF/aplG2qVgi9LHfawlyj1VZ9xy8dVbvssbfM35LcnuAkymwccvm9MlPKtEuzCis0iu4m8lFqh3GiiVkURCXYWH+ZxsTffiNUwJ2i75gHXxlqzUkJp4vwaBi2Acglln+uw66x3kYZuSVkZq0vePSKSoAuFq+uirT0hv+Ft4J6Ej2I7dMou7x8iqpc2YHn62A6LCq+ddLAsEKMEnmBzM/Oh31PqeaJMsfQg10IVgXDXQIDAQAB",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "webNavigation",
+    "storage",
+    "nativeMessaging"
+  ],
+  "host_permissions": [
+    "https://*.wikipedia.org/*",
+    "https://mail.google.com/*",
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Raven",
+    "default_popup": "popup.html"
+  }
+}

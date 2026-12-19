@@ -1,0 +1,13 @@
+{
+  "chat_id": "c_01",
+  "task_id": "task_01",
+  "message_id": "m_02",
+  "text": "[OFFLINE FIXTURE] ...",
+  "provider": "offline_fixture",
+  "model": "offline-fixture-v1",
+  "simulated": true,
+  "usage": {
+    "input_tokens": null,
+    "output_tokens": null
+  }
+}

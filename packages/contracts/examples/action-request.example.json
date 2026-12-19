@@ -1,0 +1,11 @@
+{
+  "task_id": "task_01",
+  "action_id": "a7",
+  "snapshot_id": "s104",
+  "tab_id": "t2",
+  "action": "fill_element",
+  "target_id": "e1",
+  "arguments": {
+    "value": "Office furniture"
+  }
+}

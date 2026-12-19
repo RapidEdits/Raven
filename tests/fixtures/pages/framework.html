@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Fixture: framework-controlled input</title>
+</head>
+<body>
+  <h1>Search</h1>
+  <!-- Mimics a framework-controlled input: app state is updated only from input events.
+       Setting an attribute or assigning .value without events would leave "state" unchanged. -->
+  <input id="q" aria-label="Search query" />
+  <p>State: <span id="state"></span></p>
+  <button id="go" type="button">Search</button>
+  <p id="out"></p>
+  <script>
+    let state = "";
+    const q = document.getElementById("q");
+    q.addEventListener("input", () => { state = q.value; document.getElementById("state").textContent = state; });
+    document.getElementById("go").addEventListener("click", () => {
+      document.getElementById("out").textContent = state ? `Results for ${state}` : "Empty query";
+    });
+  </script>
+</body>
+</html>

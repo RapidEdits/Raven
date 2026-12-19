@@ -1,0 +1,56 @@
+{
+  "schema_version": "1.0",
+  "snapshot_id": "snap-fixture",
+  "tab_id": "7",
+  "frame_id": "0",
+  "document_generation": 0,
+  "url": "https://fixture.test/booking-shows.html",
+  "title": "Fixture: booking showtimes",
+  "elements": [
+    {
+      "id": "e1",
+      "parent": null,
+      "role": "link",
+      "label": "7:30 PM",
+      "visible": true,
+      "enabled": true,
+      "actions": [
+        "click"
+      ]
+    },
+    {
+      "id": "e2",
+      "parent": null,
+      "role": "link",
+      "label": "9:45 PM",
+      "visible": true,
+      "enabled": true,
+      "actions": [
+        "click"
+      ]
+    }
+  ],
+  "content": {
+    "headings": [
+      "h1: Fixture Movie: showtimes"
+    ],
+    "text": [
+      "Fixture Cinema, Screen 2. Choose a showtime."
+    ],
+    "tables": []
+  },
+  "completeness": {
+    "truncated": false,
+    "omitted": []
+  },
+  "signals": {
+    "payment": {
+      "detected": false,
+      "signals": []
+    },
+    "handover": {
+      "detected": false
+    }
+  },
+  "observed_at": "2026-12-05T00:00:00.000Z"
+}

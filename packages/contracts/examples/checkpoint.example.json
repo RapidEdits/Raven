@@ -1,0 +1,17 @@
+{
+  "task_id": "task_01",
+  "chat_id": "book_01",
+  "status": "paused",
+  "checkpoint_version": 2,
+  "goal": "Create a supplier comparison",
+  "completed_steps": [
+    "research",
+    "extract_facts"
+  ],
+  "next_step": "generate_document",
+  "artifact_refs": [
+    "facts_v1"
+  ],
+  "profile_revision": 3,
+  "uncertain_action_ids": []
+}
