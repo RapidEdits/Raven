@@ -50,27 +50,109 @@ class Store:
             else:
                 self.conn.execute("COMMIT")
 
+    def preferences(self) -> dict:
+        with self._lock:
+            row = self.conn.execute("SELECT value_json FROM settings WHERE key='agent'").fetchone()
+        return json.loads(row[0]) if row else {}
+
+    def save_preferences(self, preferences: dict) -> None:
+        with self.tx() as c:
+            c.execute("INSERT OR REPLACE INTO settings VALUES ('agent', ?, ?)", (json.dumps(preferences), utcnow()))
+
+    # ---- agents ---------------------------------------------------------------
+
+    @staticmethod
+    def _agent(row: sqlite3.Row) -> dict:
+        agent = dict(row)
+        agent["apps"] = json.loads(agent.pop("apps_json"))
+        for key in ("use_pc", "use_chrome", "read_files", "background"):
+            agent[key] = bool(agent[key])
+        return agent
+
+    def agents(self) -> list[dict]:
+        with self._lock:
+            rows = self.conn.execute("SELECT * FROM agents WHERE deleted_at IS NULL ORDER BY created_at, rowid").fetchall()
+        return [self._agent(r) for r in rows]
+
+    def chat_agent(self, chat_id: str) -> dict | None:
+        """The agent a chat belongs to, also after the agent was deleted: its limits must outlive it."""
+        with self._lock:
+            row = self.conn.execute("SELECT a.* FROM agents a JOIN chats c ON c.agent_id = a.id WHERE c.id = ?",
+                                    (chat_id,)).fetchone()
+        return self._agent(row) if row else None
+
+    def save_agent(self, agent_id: str | None, values: dict) -> dict:
+        now = utcnow()
+        row = {**values, "apps_json": json.dumps(values["apps"]), "id": agent_id or new_id("agent"), "now": now}
+        fields = ("name", "instructions", "apps_json", "speed", "use_pc", "use_chrome", "read_files", "background")
+        with self.tx() as c:
+            if agent_id is None:
+                c.execute(f"INSERT INTO agents (id, {', '.join(fields)}, created_at, updated_at) "
+                          f"VALUES (:id, {', '.join(':' + f for f in fields)}, :now, :now)", row)
+            elif not c.execute(f"UPDATE agents SET {', '.join(f'{f} = :{f}' for f in fields)}, updated_at = :now "
+                               "WHERE id = :id AND deleted_at IS NULL", row).rowcount:
+                raise NotFound(agent_id)
+            return self._agent(c.execute("SELECT * FROM agents WHERE id = ?", (row["id"],)).fetchone())
+
+    def delete_agent(self, agent_id: str) -> None:
+        with self.tx() as c:
+            if not c.execute("UPDATE agents SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL",
+                             (utcnow(), agent_id)).rowcount:
+                raise NotFound(agent_id)
+
+    # ---- attached files ---------------------------------------------------------
+
+    def add_attachment(self, chat_id: str, item: dict) -> dict:
+        row = {**item, "id": new_id("file"), "chat_id": chat_id, "created_at": utcnow(), "truncated": int(item["truncated"])}
+        with self.tx() as c:
+            if c.execute("SELECT 1 FROM chats WHERE id = ? AND deleted_at IS NULL", (chat_id,)).fetchone() is None:
+                raise NotFound(chat_id)
+            # The same file again replaces the earlier reading of it.
+            c.execute("UPDATE attachments SET removed_at = :created_at WHERE chat_id = :chat_id AND path = :path "
+                      "AND removed_at IS NULL", row)
+            c.execute("INSERT INTO attachments (id, chat_id, name, path, kind, sha256, text, truncated, created_at) VALUES "
+                      "(:id, :chat_id, :name, :path, :kind, :sha256, :text, :truncated, :created_at)", row)
+        return {key: row[key] for key in ("id", "name", "kind")}
+
+    def attachments(self, chat_id: str) -> list[dict]:
+        with self._lock:
+            rows = self.conn.execute("SELECT * FROM attachments WHERE chat_id = ? AND removed_at IS NULL "
+                                     "ORDER BY created_at DESC, rowid DESC", (chat_id,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def remove_attachment(self, file_id: str) -> None:
+        with self.tx() as c:
+            if not c.execute("UPDATE attachments SET removed_at = ? WHERE id = ? AND removed_at IS NULL",
+                             (utcnow(), file_id)).rowcount:
+                raise NotFound(file_id)
+
     # ---- chats --------------------------------------------------------------
 
-    def create_chat(self, title: str | None) -> dict:
+    def create_chat(self, title: str | None, agent_id: str | None = None) -> dict:
         now = utcnow()
         chat = {"id": new_id("c"), "title": (title or "New chat").strip() or "New chat",
-                "created_at": now, "updated_at": now}
+                "created_at": now, "updated_at": now, "agent_id": agent_id}
         with self.tx() as c:
-            c.execute("INSERT INTO chats (id, title, created_at, updated_at) VALUES (:id, :title, :created_at, :updated_at)", chat)
+            if agent_id and c.execute("SELECT 1 FROM agents WHERE id = ? AND deleted_at IS NULL", (agent_id,)).fetchone() is None:
+                raise NotFound(agent_id)
+            c.execute("INSERT INTO chats (id, title, agent_id, created_at, updated_at) "
+                      "VALUES (:id, :title, :agent_id, :created_at, :updated_at)", chat)
         return chat
 
     def list_chats(self) -> list[dict]:
         with self._lock:
             rows = self.conn.execute(
-                "SELECT id, title, created_at, updated_at FROM chats WHERE deleted_at IS NULL ORDER BY updated_at DESC"
+                "SELECT c.id, c.title, c.created_at, c.updated_at, c.agent_id, a.name AS agent_name, "
+                "(SELECT t.status FROM tasks t WHERE t.chat_id = c.id ORDER BY t.rowid DESC LIMIT 1) AS status, "
+                "(SELECT t.status_reason FROM tasks t WHERE t.chat_id = c.id ORDER BY t.rowid DESC LIMIT 1) AS status_reason "
+                "FROM chats c LEFT JOIN agents a ON a.id = c.agent_id WHERE c.deleted_at IS NULL ORDER BY c.updated_at DESC"
             ).fetchall()
         return [dict(r) for r in rows]
 
     def get_chat(self, chat_id: str) -> dict:
         with self._lock:
             row = self.conn.execute(
-                "SELECT id, title, created_at, updated_at FROM chats WHERE id = ? AND deleted_at IS NULL", (chat_id,)
+                "SELECT id, title, created_at, updated_at, agent_id FROM chats WHERE id = ? AND deleted_at IS NULL", (chat_id,)
             ).fetchone()
             if row is None:
                 raise NotFound(chat_id)
@@ -81,6 +163,20 @@ class Store:
         chat = dict(row)
         chat["messages"] = [{**dict(m), "simulated": bool(m["simulated"])} for m in msgs]
         return chat
+
+    def desktop_context(self, chat_id: str, limit: int) -> list[dict]:
+        """Only completed PC turns from this chat."""
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT m.role, m.text FROM messages m JOIN tasks t ON t.id=m.task_id "
+                "WHERE m.chat_id=? AND t.mode='desktop' AND t.status='completed' ORDER BY m.rowid DESC LIMIT ?",
+                (chat_id, limit)).fetchall()
+        return [dict(r) for r in reversed(rows)]
+
+    def update_request(self, task_id: str, text: str) -> None:
+        with self.tx() as c:
+            c.execute("UPDATE messages SET text=? WHERE task_id=? AND role='user'", (text, task_id))
+            c.execute("UPDATE tasks SET goal=? WHERE id=?", (text[:500], task_id))
 
     def recent_messages(self, chat_id: str, limit: int) -> list[dict]:
         with self._lock:
@@ -107,7 +203,9 @@ class Store:
                 "INSERT INTO messages (id, chat_id, task_id, role, text, mode, created_at) VALUES (?, ?, ?, 'user', ?, ?, ?)",
                 (msg_id, chat_id, task_id, text, "act" if mode == "desktop" else mode, now))
             self._transition(c, task_id, "running", "dispatching to model provider")
-            c.execute("UPDATE chats SET updated_at = ? WHERE id = ?", (now, chat_id))
+            c.execute("UPDATE chats SET updated_at=?, title=CASE WHEN title='New chat' AND "
+                      "(SELECT COUNT(*) FROM messages WHERE chat_id=?)=1 THEN ? ELSE title END WHERE id=?",
+                      (now, chat_id, text.splitlines()[0][:70], chat_id))
         return task_id, msg_id
 
     def complete_request(self, chat_id: str, task_id: str, *, text: str, provider: str, model: str,
@@ -228,7 +326,21 @@ class Store:
             q += " AND chat_id = ?"
             params.append(chat_id)
         with self._lock:
-            return [dict(r) for r in self.conn.execute(q + " ORDER BY updated_at DESC", params).fetchall()]
+            return [dict(r) for r in self.conn.execute(q + " ORDER BY status='running' DESC, updated_at DESC", params).fetchall()]
+
+    def work(self, active: bool, limit: int = 40) -> list[dict]:
+        """Unfinished tasks (newest change first), or the last finished ones, with the agent each belongs to."""
+        ended = "('completed','failed')"
+        where = "t.status IN ('running','paused','waiting_for_user','recovering')" if active else f"t.status IN {ended}"
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT t.id, t.chat_id, t.goal, t.status, t.status_reason, t.mode, t.created_at, t.updated_at, t.result_json, "
+                "c.agent_id, a.name AS agent_name, (SELECT m.text FROM messages m WHERE m.task_id = t.id AND m.role = 'assistant' "
+                "ORDER BY m.rowid DESC LIMIT 1) AS reply FROM tasks t JOIN chats c ON c.id = t.chat_id "
+                f"LEFT JOIN agents a ON a.id = c.agent_id WHERE {where} AND c.deleted_at IS NULL "
+                "ORDER BY t.updated_at DESC LIMIT ?", (limit,)).fetchall()
+        return [{**{k: v for k, v in dict(r).items() if k != "result_json"},
+                 "result": json.loads(r["result_json"]) if r["result_json"] else {}} for r in rows]
 
     def events_after(self, after: int, *, task_id: str | None = None, chat_id: str | None = None, limit: int = 200) -> list[dict]:
         q = ("SELECT e.seq, e.task_id, t.chat_id, e.kind, e.from_status, e.to_status, e.reason, e.created_at "

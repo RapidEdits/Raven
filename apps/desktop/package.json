@@ -11,7 +11,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "start": "electron .",
     "dev": "npm run build && electron .",
-    "dist": "npm run build && electron-builder --win nsis"
+    "dist": "npm --prefix ../extension run build && npm run build && electron-builder --win nsis"
   },
   "dependencies": {
     "react": "19.3.1",
@@ -48,6 +48,14 @@
       {
         "from": "../../services/agent/build/dist/raven-agent",
         "to": "raven-agent"
+      },
+      {
+        "from": "build/com.raven.host.json",
+        "to": "raven-agent/com.raven.host.json"
+      },
+      {
+        "from": "../extension/dist",
+        "to": "extension"
       }
     ],
     "asar": true,
@@ -56,6 +64,7 @@
       "icon": "build/icon.ico"
     },
     "nsis": {
+      "include": "build/installer.nsh",
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,

@@ -42,6 +42,12 @@ class FakeRunner:
     def __init__(self):
         self.active, self.calls = {}, []
 
+    def chat_busy(self, chat_id):
+        return next(iter(self.active), None)
+
+    def finish_sentence(self, task, text):
+        pass
+
     def start(self, chat_id, text, mode):
         self.calls.append(("start", text))
         self.active["t1"] = True

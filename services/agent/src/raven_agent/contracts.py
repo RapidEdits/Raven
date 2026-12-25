@@ -67,6 +67,7 @@ class ErrorEnvelope(Strict):
 
 class CreateChat(Strict):
     title: str | None = Field(default=None, max_length=200)
+    agent_id: IdStr | None = None
 
 
 class ChatSummary(Strict):
@@ -74,6 +75,10 @@ class ChatSummary(Strict):
     title: str
     created_at: str
     updated_at: str
+    agent_id: str | None = None
+    agent_name: str | None = None
+    status: str | None = None  # of its latest task
+    status_reason: str | None = None
 
 
 class ChatMessage(Strict):

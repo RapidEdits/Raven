@@ -63,6 +63,12 @@ export async function ensureService(exe: string | null): Promise<void> {
 }
 
 /** Stop the service this app started (never one it found running). Tasks are saved and resume after a restart. */
+export async function endSession(): Promise<void> {
+  // The bundled child is force-terminated by Windows. Hand back input before closing it.
+  if (child) await serviceRequest("POST", "/session/end");
+  else await serviceRequest("POST", "/voice/stop");
+}
+
 export function stopService(): void {
   child?.kill();
   child = null;

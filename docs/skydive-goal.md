@@ -18,10 +18,14 @@ window Raven drives: Gemini gets the last three seconds as video plus the newest
 still frames. Never the whole desktop; `RAVEN_SCREEN_VISION=0` turns it off. Blender's 3D work goes through its own
 Python (D076).
 
+**Changed by the user on 2026-12-22 (D083):** the model watches the *whole screen* live, with password managers,
+terminals and security windows blacked out. PC control may operate the user's own browser, except passwords, payments,
+send and delete. PC tasks stay on free Gemini.
+
 ## Non-negotiables
 
-- ~~Pixels, screenshots and document contents stay on the PC~~ superseded by D075: only the driven window, newest
-  frames only, frames held in memory and never written to disk.
+- ~~Pixels, screenshots and document contents stay on the PC~~ superseded by D075 and D083: the whole screen with
+  private windows blacked out, newest frames only, frames held in memory and never written to disk.
 - Model IDs are configuration, never hardcoded. Free-tier models by default.
 - The user's input always wins over Raven's. Approvals for send, delete and payment stay as they are.
 - Never present a mock as working. Label simulated or offline output.
@@ -49,14 +53,69 @@ Python (D076).
       model-driven task and cut them. [fewer input tokens per action step than full lists, same task, same model]
 - [x] **S10 Launch apps.** *(done 2026-12-17, live: Calculator sum, Paint and Chrome opened from a request)* Open any
       installed app by name, so a request never stalls on "please open it". [three apps opened live by the model]
-- [ ] **S11 One mode for everything.** Browser steps and desktop steps in one request; Chrome connected in the
+- [~] **S11 One mode for everything.** Connected Chrome tools in PC tasks and packaged bridge implemented. Installed cross-app live validation pending. Browser steps and desktop steps in one request; Chrome connected in the
       installed app (native host bundled). [a request spanning Chrome and a desktop app, live, installed build]
 - [ ] **S12 Planner for long tasks.** A stronger model plans and checks progress; the free model does the steps.
 - [~] **S9 Takeover cursor and app motion.** *(built 2026-12-17; live check with a real task and the user pending)*
       While Raven drives, the Windows pointer is Raven's arrow with a halo; the user's first move gives theirs back.
       The desktop app shows the same state and gains purposeful motion. [cursor swaps and restores live; user check]
 
+## Capability comparison · 2026-12-19
+
+Sources checked against the implementation on Windows 11. [OpenAI announcement](https://openai.com/index/meet-skydive/)
+and [Skydive help](https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows).
+
+| Skydive workflow | Raven before this pass | Raven now and verification boundary |
+|---|---|---|
+| Start from a shortcut, type or talk | Electron required a chat before Listen or Send. | Start directly, Ctrl+Alt+R toggles the running window, Ctrl+M toggles capture. Alternate shortcut choices in Settings. A notch at the top of the screen since D084; it cannot be dragged elsewhere. |
+| Act during speech and switch input | Local Whisper partials could start work. Cold loading blocked the microphone. A typed task could miss spoken Stop. | Capture overlaps warm-up, speech follows the active chat task, final words replace provisional text. Synthetic speech verified. Whisper works on local English segments. No direct audio-token stream. |
+| Watch and work across apps | Windows UI Automation, short window recordings, mouse, typing and plans already existed. Browser tools were exclusive to another mode. | PC tasks can also use the connected extension in Raven-owned Chrome tabs. Launch, keys and verification exercised on Windows Calculator. Mixed Chrome/PC path tested with a scripted provider and fake bridge. Chrome extension loading and permissions require user setup. |
+| Guide with notes and drawings | Circles, captions and click marks. | Arrow and box tool with window-relative coordinates. Ask to clear marks or use Clear annotations. The overlay passes clicks through, so dismissal lives in Raven. |
+| Monitor and interrupt | Pointer halo and step log. Stop could be offscreen. First Escape could remove the second key's listener. | Click-through activity strip shows planning, actions and plan steps. Pinned actions. Mouse or keyboard pauses PC control, double Escape stops within 600 ms. Explicit resume protects the user's takeover. In-flight app and browser work may finish. |
+| Correct or continue | Typed input locked during tasks. PC control discarded earlier turns. | Update while running, or submit a correction with Resume after taking control. PC turns reuse completed PC history from the same chat. Other modes stay out of that context. |
+| Preferences and speed | Environment configuration and model key. | SQLite settings for instructions, shortcut, window sharing and deliberate/balanced/fast PC input. Provider throughput still depends on the configured API. No Skydive model-speed or usage plan integration. |
+| Privacy and confirmations | D075 sends the driven app window when enabled. Chrome uses structured observations. | Settings can disable shared frames for future starts and resumes. The environment switch remains an upper bound. Browser approval, handover and payment checks still apply. Protected Windows surfaces remain excluded. |
+
 ## Work log (newest first)
+
+### 2026-12-22 · Live screen feed, browsers by sight, recovery (D083)
+- `screen.py` records the screen for the whole task. Gemini gets the changes since its last look as video plus one
+  sharp still, every turn including the first. The app shows the same frames in a live view while Raven drives.
+- Each input reports whether the screen visibly changed. Failed inputs return the current state instead of only an
+  error. Repeated failures are cut off.
+- `desktop_open_url` opens an address in a new tab of the user's browser. Chrome no longer needs the extension for
+  PC control.
+- Live on the final code: Calculator sum, YouTube search and a screen description all completed (T-LIVE-01). Longer
+  tasks are not yet tested, and each step waits 3 to 7 s for the free model.
+
+### 2026-12-20 · Desktop interface (D082)
+- Updated the Windows shell, session history, task controls, activity feedback and local Blender results.
+  Verified compact and wide layouts in Electron with a copy of the sword session. See T-UI-02.
+
+### 2026-12-20 · T-SWORD-01, general Blender workflow
+- Retested the unmodified package with a complex prop. Gemini 3.5 Flash Lite successfully recovered from a blocked
+  script and exported the sword from one prompt. Other runs exposed UV and shape validation gaps, a script length
+  limit and provider failures. The configured default model was left unchanged.
+
+### 2026-12-20 · Independent Blender asset workflow (D081)
+- Added fresh background Blender builds with model-authored geometry and artwork, UVs, PBR baking, automatic
+  cleanup, saved project checks, GLB reimport, preview and visual review. The live bridge remains restricted.
+- Unattended trials exposed repeated primitive scripts, radius unit confusion and text used as a substitute for
+  an illustration. Added radial design guidance, measurement and artwork checks, reusable motifs and retry limits.
+- The final packaged Gemini run corrected its own material error and delivered both files from one prompt in 37 s.
+  See T-COIN-02 in test-plan.md for the final Windows run and remaining limitations.
+
+### 2026-12-20 · Live model and Blender exercise
+- Corrected the direct OpenAI tool payload and returned Blender measurements from multi-step plans.
+- Honoured explicit Gemini selection (D080). Verified the packaged app could focus Blender, update an existing
+  mesh and report measurements with Gemini 3.1 Flash Lite. See T-COIN-01 for manual guidance and separate export.
+
+### 2026-12-19 · D079 desktop sessions
+- Traced cold audio startup, separated capture from decoding, added device failure recovery and obsolete callback checks.
+- Added the native activity strip, annotation tools, mixed Chrome and PC dispatch, follow-up context, typed corrections,
+  queue cancellation, takeover fixes, responsive controls, preferences and installer bridge. See the comparison above.
+- Checks and pending manual validations are in T-SESSION-01 through T-SESSION-06 in test-plan.md.
+
 
 ### 2026-12-19 · Screen video, coordinate actions, UI, Blender scripting (D075, D076)
 - Vision: window recording at 4 fps in memory; Gemini gets an MP4 of the last 3 s plus the newest frame at 1568 px.
@@ -327,7 +386,7 @@ Python (D076).
 - New tool `desktop_show(target_id, note)`: circles an observed control and shows a note, without clicking. The prompt
   says: when asked to show or teach, point, don't click. Every Raven click flashes a ring (`overlay.mark`).
 - `takeover.py`: low-level mouse and keyboard hooks. Live finding: Raven's SendInput carries the injected flag and
-  SetCursorPos never reaches the hook, so only the user's own input counts. A move of more than 25 px or any key
+  SetCursorPos never reaches the hook, so only the user's own input counts. A move of more than 25 px (60 px in one gesture since D085) or any key
   pauses the task ("you took control"); Escape twice within 0.6 s stops it. `tasks.py` starts it for desktop tasks
   (`session.watch`) and stops it when the task ends.
 - Tests: `tests/test_skydive.py` (4). Suite 337 passed, 8 skipped. Live: injected moves raised no events.

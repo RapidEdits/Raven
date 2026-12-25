@@ -1,18 +1,25 @@
 // Electron main process: window lifecycle, validated IPC, service access.
-import { app, BrowserWindow, dialog, ipcMain, session, shell, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, screen, session, shell, Tray, type IpcMainInvokeEvent } from "electron";
 import { openAsBlob } from "node:fs";
+import { realpath, lstat, readFile } from "node:fs/promises";
 import { basename, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
-import { dataDir, ensureService, serviceRequest, stopService, type Result } from "./service";
+import { dataDir, endSession, ensureService, serviceRequest, stopService, type Result } from "./service";
+import { closeNotch, openNotch, setShape, showNotch } from "./notch";
+import type { Preferences, ServiceStatus } from "../src/renderer/global";
 import type { ChatSummary, TaskState } from "../../../packages/contracts/src/index";
 
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const MAX_TEXT = 8000;
 const MAX_AEP_BYTES = 64 * 1024 * 1024;
 const RENDERER_INDEX = join(__dirname, "..", "dist", "renderer", "index.html");
-const RENDERER_URL = pathToFileURL(RENDERER_INDEX).href;
+const NOTCH_INDEX = join(__dirname, "..", "dist", "renderer", "notch.html");
+const TRUSTED = new Set([RENDERER_INDEX, NOTCH_INDEX].map((path) => pathToFileURL(path).href));
+const ATTACHMENTS = ["docx", "pdf", "xlsx"];
 
 let win: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let quitting = false;
 
 type DocInfo = {
   abs_path: string;
@@ -35,7 +42,7 @@ function invalid(message: string): Result<never> {
 
 /** Only our own bundled renderer may call privileged IPC. */
 function trustedSender(e: IpcMainInvokeEvent): boolean {
-  return e.senderFrame?.url === RENDERER_URL;
+  return !!e.senderFrame && TRUSTED.has(e.senderFrame.url);
 }
 
 function handle(channel: string, fn: (...args: unknown[]) => Promise<Result<unknown>>): void {
@@ -45,12 +52,116 @@ function handle(channel: string, fn: (...args: unknown[]) => Promise<Result<unkn
   });
 }
 
+const isId = (value: unknown): value is string => typeof value === "string" && ID_RE.test(value);
+
+/** Bring the main window forward, on a chat or a screen when one is given. */
+function openRaven(target?: { chatId?: string; view?: string }): void {
+  if (!win || win.isDestroyed()) win = createWindow();
+  const w = win;
+  const go = () => {
+    if (w.isMinimized()) w.restore();
+    w.show();
+    w.focus();
+    if (target) w.webContents.send("raven:open", target);
+  };
+  if (w.webContents.isLoading()) w.webContents.once("did-finish-load", go);
+  else go();
+}
+
+/** Raven's own window is in front and reaches the top centre, where the notch would cover its tabs. */
+function windowBehindNotch(): boolean {
+  if (!win || win.isDestroyed() || !win.isVisible() || !win.isFocused()) return false;
+  const area = screen.getPrimaryDisplay().bounds;
+  const b = win.getBounds();
+  const middle = area.x + area.width / 2;
+  return b.y < area.y + 40 && b.y + b.height > area.y && b.x < middle + 170 && b.x + b.width > middle - 170;
+}
+
+/** The notch follows its setting. The smoke test drives the main window only. */
+function syncNotch(on: boolean): void {
+  if (on && (!process.env.RAVEN_SMOKE || process.env.RAVEN_NOTCH_CAPTURE)) showNotch(NOTCH_INDEX, lockDown);
+  else closeNotch();
+}
+
 function registerIpc(): void {
-  handle("raven:status", () => serviceRequest("GET", "/status"));
+  handle("raven:status", async () => {
+    const result = await serviceRequest<ServiceStatus>("GET", "/status");
+    if (result.ok && result.data.preferences) {
+      result.data.shortcutAvailable = setShortcut(result.data.preferences.shortcut);
+      syncNotch(result.data.preferences.notch);
+    }
+    return result;
+  });
+  handle("raven:clearMarks", () => serviceRequest("POST", "/overlay/clear"));
+  handle("raven:preferences", async (value) => {
+    const result = await serviceRequest<Preferences>("POST", "/settings/agent", value);
+    if (result.ok) {
+      setShortcut(result.data.shortcut);
+      syncNotch(result.data.notch);
+    }
+    return result;
+  });
+  handle("raven:overview", async () => {
+    const result = await serviceRequest<Record<string, unknown>>("GET", "/overview");
+    return result.ok ? { ...result, data: { ...result.data, behind_notch: windowBehindNotch() } } : result;
+  });
+  handle("raven:lastScreen", () => serviceRequest("GET", "/screen/last"));
+  handle("raven:listApps", () => serviceRequest("GET", "/apps"));
+  handle("raven:saveAgent", async (agentId, value) => {
+    if (agentId !== null && !isId(agentId)) return invalid("Bad agent id.");
+    return serviceRequest("POST", agentId ? `/agents/${agentId}` : "/agents", value);
+  });
+  handle("raven:deleteAgent", async (agentId) => {
+    if (!isId(agentId)) return invalid("Bad agent id.");
+    return serviceRequest("POST", `/agents/${agentId}/delete`);
+  });
+  handle("raven:runFirst", async (taskId) => {
+    if (!isId(taskId)) return invalid("Bad task id.");
+    return serviceRequest("POST", `/tasks/${taskId}/first`);
+  });
+  handle("raven:skipStep", async (taskId) => {
+    if (!isId(taskId)) return invalid("Bad task id.");
+    return serviceRequest("POST", `/tasks/${taskId}/skip`);
+  });
+  handle("raven:chatFiles", async (chatId) => {
+    if (!isId(chatId)) return invalid("Bad chat id.");
+    return serviceRequest("GET", `/chats/${chatId}/files`);
+  });
+  handle("raven:removeFile", async (fileId) => {
+    if (!isId(fileId)) return invalid("Bad file id.");
+    return serviceRequest("POST", `/files/${fileId}/remove`);
+  });
+  handle("raven:attachFile", async (chatId, path) => {
+    // The path comes from a drop or the file dialog; the service checks the file and reads it on this PC.
+    if (!isId(chatId)) return invalid("Bad chat id.");
+    if (typeof path !== "string" || !path || path.length > 1024) return invalid("Choose a file on this PC.");
+    return serviceRequest("POST", `/chats/${chatId}/files`, { path });
+  });
+  handle("raven:chooseFile", async () => {
+    const options = { title: "Give Raven a file", properties: ["openFile" as const],
+      filters: [{ name: "Word, PDF or Excel", extensions: ATTACHMENTS }] };
+    const from = BrowserWindow.getFocusedWindow();
+    const result = from ? await dialog.showOpenDialog(from, options) : await dialog.showOpenDialog(options);
+    return { ok: true, data: result.canceled ? null : result.filePaths[0] ?? null };
+  });
+  handle("raven:openRaven", async (chatId, view) => {
+    if (chatId !== undefined && chatId !== null && !isId(chatId)) return invalid("Bad chat id.");
+    if (view !== undefined && view !== "agents") return invalid("Bad view.");
+    openRaven(chatId || view ? { chatId: chatId ? chatId as string : undefined, view: view as string | undefined } : undefined);
+    return { ok: true, data: null };
+  });
+  handle("raven:notchShape", async (value) => {
+    const v = value as { width?: unknown; height?: unknown; driving?: unknown };
+    const fits = (n: unknown, max: number): n is number => typeof n === "number" && n >= 1 && n <= max;
+    if (!v || !fits(v.width, 720) || !fits(v.height, 260)) return invalid("Bad notch shape.");
+    setShape({ width: v.width, height: v.height, driving: v.driving === true });
+    return { ok: true, data: null };
+  });
+  handle("raven:liveScreen", () => serviceRequest("GET", "/screen/live"));
   handle("raven:listChats", () => serviceRequest<ChatSummary[]>("GET", "/chats"));
-  handle("raven:createChat", async (title) => {
-    if (title !== undefined && (typeof title !== "string" || title.length > 200)) return invalid("Bad title.");
-    return serviceRequest<ChatSummary>("POST", "/chats", title ? { title } : {});
+  handle("raven:createChat", async (agentId) => {
+    if (agentId !== undefined && agentId !== null && !isId(agentId)) return invalid("Bad agent id.");
+    return serviceRequest<ChatSummary>("POST", "/chats", agentId ? { agent_id: agentId } : {});
   });
   handle("raven:getChat", async (chatId) => {
     if (typeof chatId !== "string" || !ID_RE.test(chatId)) return invalid("Bad chat id.");
@@ -75,6 +186,11 @@ function registerIpc(): void {
     if (typeof taskId !== "string" || !ID_RE.test(taskId)) return invalid("Bad task id.");
     if (!Number.isInteger(after) || (after as number) < 0) return invalid("Bad cursor.");
     return serviceRequest("GET", `/events?task_id=${taskId}&after=${after}`);
+  });
+  handle("raven:steerTask", async (taskId, text) => {
+    if (typeof taskId !== "string" || !ID_RE.test(taskId)) return invalid("Bad task id.");
+    if (typeof text !== "string" || !text.trim() || text.length > MAX_TEXT) return invalid("Bad instruction.");
+    return serviceRequest("POST", `/tasks/${taskId}/steer`, { text });
   });
   handle("raven:controlTask", async (taskId, action) => {
     if (typeof taskId !== "string" || !ID_RE.test(taskId)) return invalid("Bad task id.");
@@ -144,6 +260,30 @@ function registerIpc(): void {
     const { abs_path: _hidden, render_abs_path: _renderHidden, ...rest } = r.data;
     return { ok: true, data: rest };
   });
+  // Model replies are untrusted. Explorer can only reveal a known Raven export under Models.
+  handle("raven:showAsset", async (value, action) => {
+    if (action !== "folder" && action !== "preview") return invalid("Unknown action.");
+    if (typeof value !== "string" || value.length > 512) return invalid("Invalid file name.");
+    const root = join(app.getPath("home"), "Documents", "Raven", "Models");
+    const path = value.replaceAll("/", sep);
+    const tail = path.slice(root.length + 1);
+    if (!path.startsWith(root + sep) || !/^[\w-]{1,56}-[a-f0-9]{10}\\(?:model\.(?:blend|glb)|preview\.png)$/.test(tail))
+      return invalid("This file is outside Raven’s models folder.");
+    try {
+      const stat = await lstat(path);
+      if (!stat.isFile() || await realpath(path) !== join(await realpath(root), tail))
+        return invalid("Raven can only reveal the original file.");
+      if (action === "preview") {
+        if (basename(path) !== "preview.png" || stat.size > 8 * 1024 * 1024)
+          return invalid("Only local model previews up to 8 MB are supported.");
+        return { ok: true, data: "data:image/png;base64," + (await readFile(path)).toString("base64") };
+      }
+      shell.showItemInFolder(path);
+      return { ok: true, data: null };
+    } catch {
+      return invalid("File unavailable. It may have been moved.");
+    }
+  });
   handle("raven:openDocument", async (docId, version, how) => {
     const r = await fetchDocument(docId, version);
     if (!r.ok) return r;
@@ -169,14 +309,41 @@ function registerIpc(): void {
   });
 }
 
+let shortcut = "off";
+
+function setShortcut(next: string): boolean {
+  if (process.env.RAVEN_SMOKE || next === shortcut) return true;
+  if (!["Control+Alt+R", "Control+Shift+Space", "Alt+Space", "off"].includes(next)) return false;
+  if (shortcut !== "off") globalShortcut.unregister(shortcut);
+  shortcut = "off";
+  if (next === "off") return true;
+  const registered = globalShortcut.register(next, () => {
+    if (openNotch()) return; // with the notch off, the shortcut shows or hides the window as before
+    if (win?.isFocused()) win.minimize();
+    else openRaven();
+  });
+  if (registered) shortcut = next;
+  return registered;
+}
+
+/** No in-app navigation or new windows: both pages are fixed local bundles. */
+function lockDown(w: BrowserWindow): void {
+  w.webContents.on("will-navigate", (e) => e.preventDefault());
+  w.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+}
+
 function createWindow(): BrowserWindow {
   const w = new BrowserWindow({
-    width: 1100,
+    width: 1180,
     height: 760,
-    minWidth: 720,
-    minHeight: 480,
+    minWidth: 460,
+    minHeight: 400,
     title: "Raven",
-    backgroundColor: "#0f1115",
+    backgroundColor: "#0e0f11",
+    ...(process.platform === "win32" ? {
+      titleBarStyle: "hidden" as const,
+      titleBarOverlay: { color: "#0e0f11", symbolColor: "#a9acb5", height: 51 },
+    } : {}),
     autoHideMenuBar: true, // no File/Edit/View bar; Alt still shows it
     icon: join(__dirname, "..", "build", "icon.png"),
     show: false,
@@ -189,9 +356,13 @@ function createWindow(): BrowserWindow {
       spellcheck: false,
     },
   });
-  // No in-app navigation or new windows: the renderer is a fixed local bundle.
-  w.webContents.on("will-navigate", (e) => e.preventDefault());
-  w.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  lockDown(w);
+  w.on("close", (e) => {
+    // Raven stays in the notch and the tray, so its tasks go on. Quit is in the tray menu.
+    if (quitting || !tray) return;
+    e.preventDefault();
+    w.hide();
+  });
   w.once("ready-to-show", () => {
     if (!process.env.RAVEN_SMOKE) w.show();
   });
@@ -199,8 +370,14 @@ function createWindow(): BrowserWindow {
   return w;
 }
 
-app.whenReady().then(() => {
-  // Deny all permission requests (microphone is requested explicitly in a later milestone).
+// One Raven at a time: a second start shows the first. Test runs with their own data folder are left alone.
+const single = !!process.env.RAVEN_SMOKE || !!process.env.RAVEN_DATA_DIR || app.requestSingleInstanceLock();
+if (!single) app.exit(0);
+app.on("second-instance", () => openRaven());
+
+void app.whenReady().then(() => {
+  if (!single) return;
+  // Microphone capture belongs to the local service.
   session.defaultSession.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
   registerIpc();
   // Installed app: start the bundled service (resources\raven-agent). Dev runs use scripts\dev.ps1 instead.
@@ -209,15 +386,36 @@ app.whenReady().then(() => {
   win = createWindow();
   if (process.env.RAVEN_SMOKE) {
     void import("./smoke").then((m) => m.runSmoke(win!));
+  } else {
+    tray = new Tray(join(__dirname, "..", "build", "icon.png"));
+    tray.setToolTip("Raven");
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: "Open Raven", click: () => openRaven() },
+      { label: "Quit Raven", click: () => app.quit() },
+    ]));
+    tray.on("click", () => openRaven());
   }
   app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) win = createWindow();
+    openRaven();
   });
 });
 
-app.on("will-quit", stopService);
+let closing = false;
+app.on("before-quit", (event) => {
+  quitting = true;
+  if (closing || process.env.RAVEN_SMOKE) return;
+  event.preventDefault();
+  closing = true;
+  closeNotch();
+  void endSession().finally(() => app.quit());
+});
+
+app.on("will-quit", () => {
+  globalShortcut.unregisterAll();
+  stopService();
+});
 
 app.on("window-all-closed", () => {
-  // Milestone 1: closing the window quits. Tray + keep-running behaviour arrives with the notch (M7).
+  // Closing the main window only hides it, so this happens when Raven is quitting or has no tray icon.
   app.quit();
 });

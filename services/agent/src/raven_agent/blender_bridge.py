@@ -90,10 +90,10 @@ def _import(name, globals=None, locals=None, fromlist=(), level=0):
     return module
 
 
-def run(code: str) -> dict:
+def run(code: str, helpers=None) -> dict:
     if reason := check(code):
         return {"ok": False, "error": reason}
-    scope = {"__builtins__": {**SAFE_BUILTINS, "__import__": _import}, **MODULES}
+    scope = {"__builtins__": {**SAFE_BUILTINS, "__import__": _import}, **MODULES, **(helpers or {})}
     printed: list[str] = []
     scope["__builtins__"]["print"] = lambda *a, **k: printed.append(" ".join(str(x) for x in a))
     try:

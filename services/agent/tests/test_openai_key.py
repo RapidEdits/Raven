@@ -63,6 +63,15 @@ def test_remove(settings, saved, monkeypatch):
     assert client.get("/status").json()["openai"]["configured"] is False
 
 
+def test_explicit_gemini_uses_only_gemini_even_with_saved_openai_and_rotation(monkeypatch, tmp_path):
+    import raven_agent.providers as providers
+    monkeypatch.setattr(providers, "load_openai_api_key", lambda: pytest.fail("read unrelated key"))
+    monkeypatch.setattr(providers, "load_gemini_api_key", lambda: "test-gemini")
+    built = build_provider(Settings(data_dir=tmp_path, provider="gemini", gemini_model="gemini-3.1-flash-lite",
+                                    model_rotation="gemini:other, experiential:other"))
+    assert (built.name, built.model) == ("gemini", "gemini-3.1-flash-lite")
+
+
 def test_saved_key_puts_luna_first(monkeypatch, tmp_path):
     import raven_agent.providers as providers
     monkeypatch.setattr(providers, "load_openai_api_key", lambda: KEY)
@@ -72,3 +81,10 @@ def test_saved_key_puts_luna_first(monkeypatch, tmp_path):
     first = built.members[0]
     assert (first.provider.name, first.provider.model, first.rpm) == ("openai", "gpt-6-luna", 0)
     assert first.provider._url.startswith("https://api.openai.com/v1/")
+    from raven_agent.providers.base import ProviderRequest, ToolSchema
+    request = ProviderRequest("", [], tools=[ToolSchema("desktop_windows", "List apps", {"type": "object"})],
+                              max_output_tokens=4096, temperature=0.2)
+    body = first.provider.build_body(request, first.provider.model)
+    assert body["reasoning_effort"] == "none"
+    assert body["max_completion_tokens"] == 4096
+    assert {"gateway", "temperature", "max_tokens"}.isdisjoint(body)

@@ -145,6 +145,12 @@ def _planned_session(results, stop_after=None):
     return session, ran
 
 
+def test_plan_preserves_blender_verification_result():
+    session, _ = _planned_session([{"status": "succeeded", "result": "nonmanifold=0"}])
+    out = session._plan([{"action": "blender", "code": "result = 'nonmanifold=0'"}])
+    assert out["steps"][0]["result"] == "nonmanifold=0"
+
+
 def test_plan_runs_steps_in_order_and_reports_one_change_summary():
     ok = {"status": "succeeded"}
     session, ran = _planned_session([ok, ok, ok])
@@ -354,7 +360,8 @@ def test_keys_that_may_send_delete_or_confirm_are_left_to_the_user():
 def test_a_refused_key_is_never_sent_and_says_it_needs_the_user():
     from raven_agent.desktop import Window
     session = object.__new__(DesktopSession)
-    session.user = type("U", (), {"SetThreadDpiAwarenessContext": staticmethod(lambda c: 0)})()
+    session.user = type("U", (), {"SetThreadDpiAwarenessContext": staticmethod(lambda c: 0),
+                                  "GetForegroundWindow": staticmethod(lambda: 1)})()
     session.observed, session.selected = True, Window(1, 2, "Mail")
     session._read_ui = lambda: _state(editable=True)
     session._listed = lambda window: False

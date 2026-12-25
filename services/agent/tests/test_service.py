@@ -71,7 +71,8 @@ def test_provider_error_fails_task_without_fabricated_reply(settings):
     assert roles == ["user"]
 
 
-def test_unconfigured_gemini_reports_config_error(settings):
+def test_unconfigured_gemini_reports_config_error(settings, monkeypatch):
+    monkeypatch.setattr("raven_agent.providers.load_openai_api_key", lambda: None)
     from dataclasses import replace
 
     from raven_agent.app import create_app

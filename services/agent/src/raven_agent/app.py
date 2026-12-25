@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
+import subprocess
+import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket
 from fastapi.exceptions import RequestValidationError
@@ -16,9 +19,10 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from . import __version__
-from . import cursor, motion_import, video_edit
+from . import attachments, cursor, motion_import, takeover, video_edit
 from .auth import load_or_create_token, token_matches
 from .bridge import BrowserBridge
+from .voice.session import VoiceSession
 from .voice.cleanup import clean, clean_with_model
 from .tasks import NotResumable, TaskBusy, TaskRunner, checkpoint_contract
 from .documents.model import Document, preview
@@ -32,6 +36,34 @@ from .providers.base import Message, ModelProvider, ProviderError, ProviderReque
 from .store import NotFound, Store
 
 log = logging.getLogger("raven.agent")
+
+
+class Preferences(BaseModel):
+    speed: Literal["deliberate", "balanced", "fast"] = "balanced"
+    shortcut: Literal["Control+Alt+R", "Control+Shift+Space", "Alt+Space", "off"] = "Control+Alt+R"
+    instructions: str = Field(default="", max_length=1200)
+    vision: bool = True
+    notch: bool = True
+
+
+class AgentBody(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
+    instructions: str = Field(default="", max_length=2000)
+    apps: list[Annotated[str, Field(min_length=1, max_length=60)]] = Field(default_factory=list, max_length=20)
+    speed: Literal["deliberate", "balanced", "fast"] = "balanced"
+    use_pc: bool = True
+    use_chrome: bool = False
+    read_files: bool = True
+    background: bool = False
+
+
+class NotchBody(BaseModel):
+    rect: tuple[int, int, int, int] | None  # left, top, right, bottom in physical pixels; None: the notch is off
+    open: bool = False
+
+
+class SteeringBody(BaseModel):
+    text: str = Field(min_length=1, max_length=8000)
 
 
 class ApprovalBody(BaseModel):
@@ -81,11 +113,11 @@ def create_app(settings: Settings, *, provider: ModelProvider | None = None) -> 
     async def lifespan(_app: FastAPI):
         if settings.desktop_control:
             cursor.release(force=True)  # a crash mid-task may have left Raven's pointer on: give the user theirs back
+        voice.warm()
         yield
         cursor.release()
         # Graceful shutdown: running tasks pause at their next safe point and stay resumable.
-        if hasattr(_app.state, "voice_stop"):
-            _app.state.voice_stop()
+        await voice.stop()
         await _app.state.runner.shutdown()
 
     app = FastAPI(title="Raven agent service", version=__version__, docs_url=None, redoc_url=None, openapi_url=None,
@@ -133,6 +165,8 @@ def create_app(settings: Settings, *, provider: ModelProvider | None = None) -> 
             "model": provider.model if provider else settings.configured_model,
             "simulated": bool(provider and provider.simulated),
             "ready": provider is not None,
+            "preferences": Preferences(**store.preferences()).model_dump(),
+            "screen_vision": settings.screen_vision,
             "desktop_control": settings.desktop_control and provider is not None and not provider.simulated,
             "problem": provider_error.message if provider_error else None,
             # Gemini only: configured primary model and request counters (network, deduped, retries,
@@ -143,6 +177,95 @@ def create_app(settings: Settings, *, provider: ModelProvider | None = None) -> 
             # D078: whether the user saved an OpenAI key, and the model it unlocked. Never the key itself.
             "openai": {"configured": bool(load_openai_api_key()), "model": load_openai_model()},
         }
+
+    @app.post("/settings/agent", dependencies=auth)
+    async def preferences(body: Preferences) -> dict:
+        store.save_preferences(body.model_dump())
+        return body.model_dump()
+
+    @app.get("/screen/live", dependencies=auth)
+    def live_screen() -> dict:
+        """The newest frame of the feed the model watches, for the live view in the app."""
+        feed, task_id = runner.feed, runner.feed_task
+        newest = feed.latest() if feed else None
+        if newest is None:
+            return {"frame": None, "looked_s": None, "task_id": task_id}
+        looked = feed.looked_at
+        return {"frame": base64.b64encode(newest[1]).decode("ascii"),
+                "looked_s": None if looked is None else round(time.monotonic() - looked, 1), "task_id": task_id}
+
+    @app.get("/screen/last", dependencies=auth)
+    def last_screen() -> dict | None:
+        """What Raven last saw in the latest PC task. In memory only: gone when the service stops."""
+        last = runner.last_frame
+        return last and {"frame": base64.b64encode(last["jpeg"]).decode("ascii"), "task_id": last["task_id"], "at": last["at"]}
+
+    @app.get("/overview", dependencies=auth)
+    def overview() -> dict:
+        """Every unfinished task and who has the PC, for the notch and the Agents screen."""
+        return {**runner.overview(), "agents": store.agents(),
+                "front_fills_screen": takeover.front_fills_screen() if settings.desktop_control else False}
+
+    @app.post("/overlay/notch", dependencies=auth)
+    async def report_notch(body: NotchBody) -> dict:
+        takeover.notch.report(body.rect, body.open)
+        return {"ok": True}
+
+    @app.get("/apps", dependencies=auth)
+    def installed_apps() -> list[str]:
+        """Start menu apps an agent could be given; the ones Raven never opens are left out."""
+        if not settings.desktop_control:
+            return []
+        from .desktop import may_open, start_apps
+
+        try:
+            return sorted({a["Name"] for a in start_apps() if may_open(a)}, key=str.casefold)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return []
+
+    def agent_values(body: AgentBody) -> dict:
+        values = body.model_dump()
+        values["name"] = " ".join(body.name.split())
+        values["instructions"] = body.instructions.strip()
+        values["apps"] = list(dict.fromkeys(" ".join(a.split()) for a in body.apps if a.strip()))
+        if not values["name"]:
+            raise ApiError(422, "invalid_request", "Give the agent a name.")
+        if values["name"].casefold() == "any agent":
+            raise ApiError(422, "invalid_request", "Any agent is built in. Choose another name.")
+        values["background"] = body.background and not body.use_pc  # work that needs the mouse cannot run behind it
+        return values
+
+    @app.post("/agents", dependencies=auth, status_code=201)
+    async def create_agent(body: AgentBody) -> dict:
+        return store.save_agent(None, agent_values(body))
+
+    @app.post("/agents/{agent_id}", dependencies=auth)
+    async def update_agent(agent_id: str, body: AgentBody) -> dict:
+        try:
+            return store.save_agent(agent_id, agent_values(body))
+        except NotFound:
+            raise ApiError(404, "agent_not_found", "This agent was deleted.")
+
+    @app.post("/agents/{agent_id}/delete", dependencies=auth)
+    async def delete_agent(agent_id: str) -> dict:
+        try:
+            store.delete_agent(agent_id)
+        except NotFound:
+            raise ApiError(404, "agent_not_found", "This agent was deleted.")
+        return {"deleted": True}
+
+    @app.post("/overlay/clear", dependencies=auth)
+    async def clear_marks() -> dict:
+        from . import overlay
+
+        overlay.clear_marks()
+        return {"cleared": True}
+
+    @app.post("/session/end", dependencies=auth)
+    async def end_session() -> dict:
+        await voice.stop()
+        await runner.shutdown()
+        return {"ended": True}
 
     def _rebuild() -> None:
         nonlocal provider, provider_error
@@ -202,7 +325,10 @@ def create_app(settings: Settings, *, provider: ModelProvider | None = None) -> 
 
     @app.post("/chats", dependencies=auth, response_model=ChatSummary, status_code=201)
     async def create_chat(body: CreateChat) -> dict:
-        return store.create_chat(body.title)
+        try:
+            return store.create_chat(body.title, body.agent_id)
+        except NotFound:
+            raise ApiError(404, "agent_not_found", "This agent was deleted. Choose another one.")
 
     @app.get("/chats/{chat_id}", dependencies=auth, response_model=ChatDetail)
     async def get_chat(chat_id: str) -> dict:
@@ -218,6 +344,31 @@ def create_app(settings: Settings, *, provider: ModelProvider | None = None) -> 
         except NotFound:
             raise ApiError(404, "chat_not_found", "No such chat.")
         return docs.list_for_chat(chat_id)
+
+    @app.get("/chats/{chat_id}/files", dependencies=auth)
+    async def chat_files(chat_id: str) -> list[dict]:
+        return [{key: item[key] for key in ("id", "name", "kind")} for item in store.attachments(chat_id)]
+
+    @app.post("/chats/{chat_id}/files", dependencies=auth, status_code=201)
+    async def attach_file(chat_id: str, body: FootageBody) -> dict:
+        try:
+            store.get_chat(chat_id)
+            agent = store.chat_agent(chat_id)
+            if agent and not agent["read_files"]:
+                raise ApiError(409, "files_not_allowed", f"{agent['name']} may not read files. You can allow it in Agents.")
+            return store.add_attachment(chat_id, await asyncio.to_thread(attachments.read, body.path))
+        except NotFound:
+            raise ApiError(404, "chat_not_found", "No such chat.")
+        except attachments.AttachmentError as exc:
+            raise ApiError(422, "invalid_file", str(exc)) from exc
+
+    @app.post("/files/{file_id}/remove", dependencies=auth)
+    async def remove_file(file_id: str) -> dict:
+        try:
+            store.remove_attachment(file_id)
+        except NotFound:
+            raise ApiError(404, "file_not_found", "The file was already removed.")
+        return {"removed": True}
 
     @app.get("/chats/{chat_id}/footage", dependencies=auth)
     async def get_footage(chat_id: str) -> dict | None:
@@ -352,23 +503,12 @@ def create_app(settings: Settings, *, provider: ModelProvider | None = None) -> 
         return {"raw": r.raw, "text": r.text, "changed": r.changed, "changes": r.changes, "method": r.method,
                 "problems": r.problems}
 
-    voice: dict[str, Any] = {}
-
-    def voice_status() -> dict:
-        driver = voice.get("driver")
-        return {"listening": "listener" in voice, "chat_id": driver.chat_id if driver else None,
-                "partial": driver.partial if driver else "", "task_id": driver.task if driver else None,
-                "events": [{k: e[k] for k in ("kind", "text", "task_id")} for e in (driver.log[-10:] if driver else [])]}
-
-    def voice_stop() -> None:
-        if listener := voice.pop("listener", None):
-            listener.stop()
+    voice = VoiceSession(settings, runner)
+    app.state.voice = voice
 
     @app.post("/voice/start", dependencies=auth)
     async def voice_start(body: dict) -> dict:
         """Listen on the microphone. Speech starts, steers and stops tasks in the chat (Skydive S6); audio stays local."""
-        from .voice.live import Listener, VoiceDriver
-        from .voice.stt import Transcriber, model_location
 
         mode = body.get("mode", "desktop")
         if mode not in ("desktop", "act"):
@@ -378,37 +518,19 @@ def create_app(settings: Settings, *, provider: ModelProvider | None = None) -> 
             store.get_chat(chat_id)
         except NotFound:
             raise ApiError(404, "chat_not_found", "No such chat.")
-        voice_stop()
-        if "transcriber" not in voice:
-            try:
-                from faster_whisper import WhisperModel
-
-                model = await asyncio.to_thread(WhisperModel, model_location(settings.data_dir, settings.stt_model), device="cpu", compute_type="int8",
-                                                local_files_only=True)
-            except Exception as exc:  # missing model files or audio libraries: say so, keep the service up
-                raise ApiError(503, "voice_unavailable", f"Local speech-to-text could not load: {exc}")
-            voice["transcriber"] = Transcriber(model)
-        loop = asyncio.get_running_loop()
-        voice["driver"] = driver = VoiceDriver(runner, chat_id, mode)
-        listener = Listener(voice["transcriber"], driver, lambda fn: loop.call_soon_threadsafe(fn))
-        try:
-            listener.start_microphone()
-        except Exception as exc:
-            listener.stop()
-            raise ApiError(503, "microphone_unavailable", f"The microphone could not be opened: {exc}")
-        voice["listener"] = listener
-        return voice_status()
+        await voice.start(chat_id, mode)
+        if voice.error:
+            raise ApiError(503, "microphone_unavailable", voice.error, retryable=True)
+        return voice.status()
 
     @app.post("/voice/stop", dependencies=auth)
     async def voice_stop_route() -> dict:
-        voice_stop()
-        return voice_status()
+        await voice.stop()
+        return voice.status()
 
     @app.get("/voice", dependencies=auth)
     async def voice_get() -> dict:
-        return voice_status()
-
-    app.state.voice_stop = voice_stop
+        return voice.status()
 
     @app.get("/tasks/{task_id}", dependencies=auth)
     async def get_task(task_id: str) -> dict:
@@ -438,6 +560,23 @@ def create_app(settings: Settings, *, provider: ModelProvider | None = None) -> 
         items = store.events_after(max(0, after), task_id=task_id, chat_id=chat_id)
         return {"events": items, "last_seq": items[-1]["seq"] if items else after}
 
+    @app.post("/tasks/{task_id}/steer", dependencies=auth, status_code=202)
+    async def steer_task(task_id: str, body: SteeringBody) -> dict:
+        text = body.text.strip()
+        if not text:
+            raise ApiError(422, "invalid_request", "Enter an instruction.")
+        try:
+            status = store.task_status(task_id)
+            if status == "paused":
+                runner.resume(task_id)
+            if not runner.steer(task_id, text):
+                raise ApiError(409, "task_not_running", "Task state changed. Check the task and try again.", True)
+        except NotFound:
+            raise ApiError(404, "task_not_found", "No such task.")
+        except (NotResumable, TaskBusy):
+            raise ApiError(409, "task_busy", "Check the current task before continuing.", True)
+        return task_state(store.get_task(task_id))
+
     @app.post("/tasks/{task_id}/pause", dependencies=auth, status_code=202)
     async def pause_task(task_id: str) -> dict:
         try:
@@ -457,6 +596,8 @@ def create_app(settings: Settings, *, provider: ModelProvider | None = None) -> 
             raise ApiError(404, "task_not_found", "No such task.")
         if not runner.cancel(task_id):
             raise ApiError(409, "task_not_active", f"The task is {status_}; there is nothing to stop.")
+        if status_ == "waiting_for_user" and settings.desktop_control:
+            await clear_marks()  # the mark on the step that was the user's
         return {"task_id": task_id, "status": "stopping",
                 "note": "Stopping does not undo changes already made in the browser or saved documents."}
 
@@ -476,6 +617,24 @@ def create_app(settings: Settings, *, provider: ModelProvider | None = None) -> 
             return JSONResponse(status_code=202, content=task_state(store.get_task(task_id)))
         await runner.wait(task_id)
         return task_response(task_id)
+
+    @app.post("/tasks/{task_id}/first", dependencies=auth)
+    async def run_first(task_id: str) -> dict:
+        if not runner.browser_lease.first(task_id):
+            raise ApiError(409, "task_not_queued", "This task is no longer waiting for the PC.")
+        return {"task_id": task_id}
+
+    @app.post("/tasks/{task_id}/skip", dependencies=auth, status_code=202)
+    async def skip_step(task_id: str) -> dict:
+        try:
+            runner.skip(task_id)
+        except NotFound:
+            raise ApiError(404, "task_not_found", "No such task.")
+        except NotResumable:
+            raise ApiError(409, "nothing_to_skip", "This task is no longer waiting for that step.")
+        except TaskBusy as exc:
+            raise ApiError(409, "task_in_progress", "Another task is running in this chat.", task_id=str(exc))
+        return {"task_id": task_id}
 
     @app.post("/tasks/{task_id}/approval", dependencies=auth, status_code=202)
     async def approve_task(task_id: str, body: ApprovalBody):

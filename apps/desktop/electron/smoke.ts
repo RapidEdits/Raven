@@ -32,6 +32,8 @@ async function screenshot(w: BrowserWindow, out: Record<string, unknown>) {
 async function runView(w: BrowserWindow, chatId: string, out: Record<string, unknown>): Promise<number> {
   w.setSize(1500, 900);
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(chatId)) throw new Error("bad chat id");
+  await waitFor(w, `!!document.querySelector('.app[data-ready=true]')`, 15_000);
+  await w.webContents.executeJavaScript("document.querySelector('[data-testid=tab-history]').click()");
   await waitFor(w, `!!document.querySelector('[data-chat-id="${chatId}"]')`, 15_000);
   await w.webContents.executeJavaScript(`document.querySelector('[data-chat-id="${chatId}"]').click()`);
   const panel = await waitFor<Record<string, unknown>>(w, `(() => {
@@ -69,18 +71,18 @@ export async function runSmoke(w: BrowserWindow): Promise<void> {
       `({ require: typeof require, process: typeof process, module: typeof module,
           api: Object.keys(window.raven).sort(), frozen: Object.isFrozen(window.raven) })`,
     );
-    await waitFor(w, `document.querySelector('[data-testid=new-chat]') && !document.querySelector('[data-testid=new-chat]').disabled`, 10_000);
+    await waitFor(w, `document.querySelector('.app[data-ready=true]') && document.querySelector('[data-testid=new-chat]') && !document.querySelector('[data-testid=new-chat]').disabled`, 10_000);
     await w.webContents.executeJavaScript(`document.querySelector('[data-testid=new-chat]').click()`);
     await waitFor(w, `document.activeElement && document.activeElement.dataset.testid === 'composer'`, 10_000);
     w.webContents.insertText(SMOKE_TEXT);
-    await waitFor(w, `document.querySelector('[data-testid=composer]').value.length > 0`, 5_000);
+    await waitFor(w, `!!document.querySelector('[data-testid=send]')`, 5_000);
     await w.webContents.executeJavaScript(`document.querySelector('[data-testid=send]').click()`);
     const result = await waitFor<Record<string, unknown>>(
       w,
       `(() => {
         const a = [...document.querySelectorAll('[data-role=assistant]')].pop();
         const err = document.querySelector('[data-testid=error]');
-        if (document.querySelector('.msg.pending')) return null;
+        if (document.querySelector('[data-testid=working]')) return null;
         if (a) return { kind: 'reply', text: a.querySelector('.msg-text').textContent,
                         badge: a.querySelector('.badge') ? a.querySelector('.badge').textContent : null,
                         meta: a.querySelector('.msg-meta').textContent };
@@ -94,10 +96,35 @@ export async function runSmoke(w: BrowserWindow): Promise<void> {
       `[...document.querySelectorAll('[data-role=user] .msg-text')].map(e => e.textContent)`,
     );
     await screenshot(w, out);
+    for (const [width, height] of [[460, 400], [720, 480], [1280, 760]] as const) {
+      w.setSize(width, height);
+      await w.webContents.executeJavaScript("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))");
+      const fits = await w.webContents.executeJavaScript(`(() => {
+        const main = document.querySelector("main");
+        const end = navigator.windowControlsOverlay?.getTitlebarAreaRect().right || innerWidth;
+        const newSession = document.querySelector(".quick-new").getBoundingClientRect();
+        return newSession.right <= end && main.scrollWidth <= main.clientWidth && document.body.scrollWidth <= innerWidth &&
+          ["voice", "attach", "composer"].every(name => {
+            const box = document.querySelector("[data-testid=" + name + "]").getBoundingClientRect();
+            return box.width > 0 && box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight;
+          });
+      })()`);
+      if (!fits) throw new Error(`Controls clipped at ${width} × ${height}`);
+    }
+    out.layout = "passed";
+    const denied = await w.webContents.executeJavaScript(
+      "window.raven.showAsset('../preview.png', 'preview').then(result => result.ok === false)",
+    );
+    if (!denied) throw new Error("Preview outside the model folder was not rejected");
+    out.previewBoundary = "passed";
     const iso = out.isolation as { require: string; process: string; api: string[]; frozen: boolean };
     const isolated = iso.require === "undefined" && iso.process === "undefined" && iso.frozen &&
-      JSON.stringify(iso.api) === JSON.stringify(["approveTask", "attachFootage", "chatTasks", "controlTask", "createChat", "getChat", "getDocument", "getFootage", "getTask", "importAfterEffects", "listChats",
-        "listDocuments", "openDocument", "openaiKey", "sendMessage", "status", "taskEvents", "voice"]);
+      JSON.stringify(iso.api) === JSON.stringify([
+        "approveTask", "attachFile", "attachFootage", "chatFiles", "chatTasks", "chooseFile", "clearMarks", "controlTask",
+        "createChat", "deleteAgent", "getChat", "getDocument", "getFootage", "getTask", "importAfterEffects", "lastScreen", "listApps",
+        "listChats", "listDocuments", "liveScreen", "notchShape", "onNotchHover", "onNotchOpen", "onOpen", "openDocument", "openRaven",
+        "openaiKey", "overview", "pathOf", "preferences", "removeFile", "runFirst", "saveAgent", "sendMessage", "showAsset", "skipStep",
+        "status", "steerTask", "taskEvents", "voice"]);
     code = isolated && result.kind === "reply" ? 0 : 1;
   } catch (e) {
     out.exception = String(e);

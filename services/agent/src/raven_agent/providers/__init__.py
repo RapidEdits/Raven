@@ -44,6 +44,9 @@ def build_provider(settings: Settings) -> ModelProvider:
         from .offline import OfflineFixtureProvider
 
         return OfflineFixtureProvider()
+    # A selected Gemini model must stay on the Gemini key, even with other keys saved.
+    if settings.provider == "gemini" and settings.gemini_model:
+        return _single(settings, "gemini", settings.gemini_model)
     if load_openai_api_key():
         # D078: the user's own OpenAI key comes first (paid, so no per-minute cap); the free models stay as fallback.
         from .rotation import build_rotation

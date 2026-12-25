@@ -93,11 +93,16 @@ class ExperientialProvider(ResilientProvider):
         body: dict[str, Any] = {
             "model": model,
             "messages": messages,
-            "max_tokens": request.max_output_tokens,
-            "gateway": GATEWAY_RETRY,
         }
-        if request.temperature is not None:
-            body["temperature"] = request.temperature
+        if self.name == "openai":
+            body["max_completion_tokens"] = request.max_output_tokens
+            if request.tools:
+                body["reasoning_effort"] = "none"  # Required for function calls on Chat Completions.
+        else:
+            body["max_tokens"] = request.max_output_tokens
+            body["gateway"] = GATEWAY_RETRY
+            if request.temperature is not None:
+                body["temperature"] = request.temperature
         if request.tools:
             body["tools"] = [
                 {"type": "function", "function": {"name": t.name, "description": t.description, "parameters": t.parameters}}
@@ -126,7 +131,7 @@ class ExperientialProvider(ResilientProvider):
             data = resp.json()
         except ValueError as exc:
             raise ProviderError("malformed", "Experiential returned a response that is not JSON.") from exc
-        return map_response(data, model)
+        return map_response(data, model, provider=self.name)
 
     def _classify(self, exc: Exception) -> tuple[ProviderError, float | None]:
         if isinstance(exc, httpx.TimeoutException):
@@ -199,7 +204,7 @@ def map_error(resp: httpx.Response) -> ProviderError:
     return ProviderError("unavailable", f"Experiential error ({status} {detail}).", retryable=False)
 
 
-def map_response(data: Any, model: str) -> ProviderResult:
+def map_response(data: Any, model: str, *, provider: str = "experiential") -> ProviderResult:
     if not isinstance(data, dict):
         raise ProviderError("malformed", "Experiential returned an unexpected response shape.")
     choices = data.get("choices") or []
@@ -232,7 +237,7 @@ def map_response(data: Any, model: str) -> ProviderResult:
     usage = data.get("usage") or {}
     return ProviderResult(
         text=text,
-        provider="experiential",
+        provider=provider,
         model=str(data.get("model") or model),
         simulated=False,
         tool_calls=calls,

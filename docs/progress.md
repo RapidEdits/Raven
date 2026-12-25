@@ -3,6 +3,80 @@
 Newest entries first. Each entry says what changed, how it was checked, and what's next.
 Detailed results stay in `test-plan.md`. Decisions stay in `decisions.md`.
 
+## Resume here
+
+- The installed copy has the web task fixes D085 and D086. Next: real speech, and longer web tasks with several pages.
+- Try the new notch and window with a real Gemini task on the PC, then Talk with a real microphone (T-UI-03 lists what
+  is not checked). The installed copy has them since 2026-12-25.
+
+## 2026-12-26 · The page was blacked out when Raven's window was behind Chrome (D086)
+
+- Found by searching through the installed copy: one search was opened five times. The pictures sent to the model showed
+  a black box the size of Raven's own window over the results. Fixed; the same kind of search now takes one step.
+- Rebuilt and installed. Three real web requests passed in the installed copy (T-WEB-02).
+- 502 service tests pass, 9 skipped.
+
+## 2026-12-25 · Why basic web tasks failed, and the fixes (D085)
+
+- The records of the 2026-12-22 tasks showed faults in Raven's task handling, not mainly in the model: given four web
+  requests and no execution, Gemini 3.1 Flash-Lite chose a sensible first step 16 times out of 16.
+- Fixed: acting on half a sentence, forgetting its own tab after a pause or in the next task, pausing on small bumps,
+  failing a search because of one brief Chrome read error, competing web instructions, and claiming success after a
+  failed step.
+- The first installed copy still searched twice with the real extension connected, because page tools were offered for a
+  tab they cannot see. They now appear only after `navigate`.
+- 501 service tests pass, 9 skipped. Real searches in the user's Chrome passed from source. See T-WEB-01.
+
+## 2026-12-25 · Notch, new window and agents (D084)
+
+- A notch at the top of the screen takes requests, shows progress and asks for the user's steps. It opens on hover.
+- The window is rebuilt from the approved drafts in `docs/ui-drafts`: Now, Agents and History.
+- Saved agents have instructions, allowed apps, speed and permissions. One uses the PC at a time; others queue or work
+  in the background. Word, PDF and Excel files can be attached or dropped in.
+- 481 service tests pass, 9 skipped. The real app was driven offline, 16 checks passed. See T-UI-03.
+- Installer rebuilt and installed over the previous copy. It opened with the notch, the window and all earlier chats.
+
+## 2026-12-22 · Live screen video, browsers and recovery (D083)
+
+- Raven's model now watches live video of the whole screen during PC tasks, with private windows blacked out. The app
+  shows the same live view. PC control works in the user's normal browser, checks the screen after every action and
+  recovers from failed steps. See T-LIVE-01 and the [work log](skydive-goal.md).
+- 469 service tests pass, 9 skipped. Three short live tasks completed on the final code in 8 to 24 s. Details in T-LIVE-01.
+- Installer rebuilt and installed over the previous copy; the installed app opened and its service was healthy in 3 s.
+  Next: a PC task in the installed app, then a longer live task set.
+
+## 2026-12-20 · Desktop interface
+
+- Added a responsive session drawer, search, compact settings, animated task and microphone feedback, reduced
+  motion and inline Blender outputs. Verified the Windows app with the offline fixture and a separate copy
+  of a real session. See T-UI-02. The model configuration and service are unchanged.
+
+## 2026-12-20 · Unattended sword test
+
+- Tested the packaged application unchanged with live Gemini and no specialized helper. One of five independent
+  runs met the brief. Gemini 3.5 Flash Lite exported the 362-triangle prop in 34 seconds. See T-SWORD-01.
+
+## 2026-12-20 · Autonomous Blender modeling (D081)
+
+- PC control can now build a new closed mesh in a fresh Blender worker, correct geometry, prepare UVs and materials,
+  save a project, export a GLB, reopen both and render the imported result. The worker packages its design and checks.
+- Added profile and decoration tools for round props. The model determines shape, dimensions, colors and layout.
+  Radius units, legibility, curved text alignment and the distinction between labels and ornaments mattered in live use.
+- See T-COIN-02 for the unattended Gemini trials, cancellation test and coverage limits.
+
+## 2026-12-20 · Live Blender test and Gemini selection (D080)
+
+- Fixed direct OpenAI tool requests, preserved Blender results in desktop plans and respected explicit Gemini selection.
+- Verified the rebuilt app with Gemini and Blender. See T-COIN-01 for the guided repair, limitations and export checks.
+
+## 2026-12-19 · Desktop session improvements (D079)
+- Listen opens the microphone while Whisper prepares. Typed and spoken input can redirect work in the same session.
+- PC control can call connected Chrome tools. The installer includes the browser bridge and unpacked extension.
+- Added live activity and drawing overlays, smaller window layouts, persistent controls and settings.
+- 426 service tests passed, 8 skipped. 53 extension tests, desktop typecheck and Electron smoke passed.
+- Packaged Listen click to active state measured 155 ms in an isolated Windows profile. Ctrl+M and Mute verified.
+- Checked on Calculator with scripted model actions and a real Windows session. See [capability comparison](skydive-goal.md)
+  and [test results](test-plan.md). Live Chrome-to-PC operation using a real provider remains unverified.
 
 ## 2026-12-19 · Paste an OpenAI key, use Luna (D078)
 - Sidebar: "Use my OpenAI key" -> paste -> Save. The service checks the key with OpenAI, saves it in Credential

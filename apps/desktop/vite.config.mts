@@ -10,5 +10,6 @@ export default defineConfig({
     outDir: "../../dist/renderer",
     emptyOutDir: true,
     sourcemap: true,
+    rollupOptions: { input: ["src/renderer/index.html", "src/renderer/notch.html"] },
   },
 });

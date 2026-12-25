@@ -4,6 +4,76 @@ Format: ID · date · decision · rationale · status. Open decisions list who m
 
 ## Made
 
+**D086 · 2026-12-26 · Chrome and Edge windows count as solid in the screen feed.** The feed treats windows drawn with
+NOREDIRECTIONBITMAP as possibly see-through and blacks out private windows behind them. Chrome uses that style, so Raven's
+own window behind Chrome painted most of the page black, and the model repeated searches it could not see. Ordinary
+Chrome and Edge windows now hide what is behind them; every other window of that kind is still treated as see-through,
+and a private window in front is still black. Status: built.
+
+**D085 · 2026-12-25 · Web tasks: own tabs, whole sentences, calmer takeover, checked endings.**
+Raven recognises the tabs it opened by the browser's own tab ID, kept in memory until the service stops, so a resumed or
+later task may go on in them. The user's tabs are still never overwritten through the address bar. `desktop_open_url`
+uses up Raven's own empty tab first and otherwise opens a new one. Text and addresses planned before the end of a spoken
+sentence are refused and planned again. Takeover needs a move of 60 px (was 25) within one gesture; a rest of 0.5 s
+starts a new one, the first 1.5 s after a start or resume are free, and volume and media keys do not count. Clicks and
+other keys pause at once, as before. Web steps have one way in, `desktop_open_url`; the Chrome tools serve only a tab
+opened with `navigate`, and all but `navigate` and `gmail_read` are offered only once that tab exists. A final answer right after a failed step is checked against the screen once, which costs one
+more model call. Status: built.
+
+**D084 · 2026-12-25 · Notch, agents and a queue for the PC.**
+Approved by the user from the Figma drafts. The notch replaces the floating status label. It is a separate transparent
+window that lets clicks through outside its shape and is kept out of Raven's own screen recording. Moving the mouse to
+it does not count as taking over; moving anywhere else still pauses the task. It shrinks to a thin line when an app
+fills the screen or when Raven's own window is under it. An agent is a saved set of instructions, apps, speed and
+permissions, checked by the service, not only described to the model. A chat belongs to one agent, so choosing another
+starts a new chat. One task holds the mouse and keyboard at a time; the user can reorder the queue. Agents that control
+the PC cannot also work in the background. Passwords, payments, sending and deleting are never offered as permissions.
+The Act or PC mode picker is gone: "Any agent" uses the PC when it is available, and the built-in "Browser and files"
+agent never does. Closing the window keeps Raven in the tray. Status: built.
+
+**D083 · 2026-12-22 · Whole-screen live video, browsers by sight, free Gemini kept.**
+Three choices by the user. (1) The model watches the whole screen, not only the driven window (supersedes that part
+of D075). One recorder runs for the task: 4 fps, last 10 s, in memory only. Password managers, terminals, security
+windows and programs that cannot be identified are painted black, and no frame is kept when the window list cannot be
+read. Other visible windows, such as chats or email, do reach the provider. Coordinates are still measured on a
+separate sharp picture of the driven window. (2) PC control may click and type in the user's own browser (supersedes
+the browser block in D074). New pages open in a new tab. Password fields, payment, send and delete controls stay with
+the user. (3) PC tasks stay on the configured free Gemini model; the saved OpenAI key is not used (D080 unchanged).
+Clips are capped at 12 changed frames because 24 took 3 to 7.4 s per answer, against 1.1 to 3.3 s for 12.
+Failed inputs now return the current state, an identical call is refused after two failures, and a task stops after
+ten failures without a success. Status: built.
+
+**D082 · 2026-12-20 · Desktop shell and local file actions.**
+Keep the composer and live controls in the main pane. Collapse history and documents into drawers when space
+is limited. Respect the system motion preference. Render reply formatting as React elements and keep original
+text available through Copy reply. Only the Electron main process may resolve Blender file actions. It checks
+the export directory, generated names and actual file location before revealing a file or reading a preview.
+
+**D081 · 2026-12-20 · Autonomous builds for new Blender assets.**
+Use a factory-startup Blender worker and the existing restricted script runner. The live bridge retains its file
+restrictions. A trusted worker owns the fixed save and export operations. The service publishes one uniquely
+named folder only after the Blender project reopens, the GLB round-trips and a preview renders. This separates
+new builds from the user's working scene. Generated code still runs on the user's machine under the existing
+bridge restrictions. A separate process provides scene isolation and cancellation, not a security sandbox.
+For suitable solids, expose a profile generator, vector ornaments and material baking as tools the model can
+compose. Check dimensions and triangle limits when specified in recognized forms. Return errors for revision.
+When screen vision is enabled, include the two-view render in the provider's next request. As with screen
+frames, JPEG bytes are omitted from the checkpoint. The PNG is a local project deliverable.
+
+**D080 · 2026-12-20 · Explicit Gemini model selection overrides rotation.**
+When both RAVEN_PROVIDER=gemini and RAVEN_GEMINI_MODEL are set, use the Gemini adapter directly.
+A saved OpenAI key remains available for other configurations. This supersedes D078's key priority for this case.
+The desktop displays the active model separately from stored credentials. The offline fixture still takes precedence.
+
+**D079 · 2026-12-19 · Desktop sessions, input ownership and voice startup.**
+One microphone session belongs to a chat and mode. The decoder warms separately, and the listener buffers speech
+until it is ready. A closed listener cannot deliver a command. PC control may use connected Chrome tools through
+the existing leased, approval-aware bridge. A resumed PC task must focus and observe again. Completed PC turns
+supply follow-up context within that chat. Windows input takeover requires explicit resume. The Tk overlay shows
+fixed activity names and step counts, so commands and page data stay out of its status text. The agent settings
+row stores instructions, input speed, shortcut and screen sharing. The service environment can disable vision.
+
+
 **D001 · 2026-12-01 · Target Windows 11 + current stable Chrome only.**
 Plan assumption; dev machine is Windows 11 Home build 26200 with Chrome installed. Status: assumed, awaiting explicit confirmation.
 

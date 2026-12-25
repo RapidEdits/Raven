@@ -2,6 +2,146 @@
 
 Every claimed capability maps to a test ID here. Results record date, environment and whether a live provider or an offline fixture was used.
 
+## T-WEB-02 · 2026-12-26 · Web requests in the installed copy, Windows 11, Chrome, extension connected
+
+- Service suite: 502 passed, 9 skipped. Installed files match the build (SHA-256).
+- Raven's window open behind Chrome, Gemini 3.1 Flash-Lite: Google search 10.6 s, YouTube search 10.0 s, a date from
+  Wikipedia 10.7 s. Each used one address step (Wikipedia one scroll more), with the right page in front.
+- The build before D086 failed the same check: five repeats of one search, and a YouTube search stopped after 14 steps.
+- Not checked: real speech, the notch as the way in, the extension's page tools, Edge, long tasks.
+
+## T-WEB-01 · 2026-12-25 · Basic web tasks, Windows 11, Chrome
+
+- Service suite: 501 passed, 9 skipped (`test_web_tasks.py` covers each fault of D085).
+- Live from source, Gemini 3.1 Flash-Lite, real input, temporary Raven data. The title of the page in front was checked:
+  open a new tab; search in that same tab (no second tab); find a fact on Wikipedia; YouTube search after a pause and
+  resume; weather in Pune. All completed.
+- A sentence finished while the model was planning: four of four fresh searches ended on the full request, in Raven's own
+  tab, with one refused early step each. Before the last fix one of three needed nine tries on a page already open.
+- The live runs with the "extension connected" instructions simulated the connection; the extension's own tools were not
+  called.
+- Not checked: real speech, a user's hand on the mouse during a live task (rule in tests only),
+  Edge and other browsers, tasks that need several pages or forms.
+
+## T-UI-03 · 2026-12-25 · Notch, new window and agents, Windows 11
+
+- Service suite: 481 passed, 9 skipped (`test_agents.py` covers agents, limits, queue order, skip and attachments).
+- Desktop typecheck, build and offline Electron smoke passed, including layout at 460 × 400, 720 × 480 and 1280 × 760.
+- Nine notch states and eleven window states rendered with made-up data and compared with the drafts.
+- Real app with the offline fixture, temporary data and real pointer movement, 16 checks passed: hover opens the notch,
+  clicks outside its shape reach the window below, a request sent from it finishes and opens in the window, a new agent
+  is saved with an installed app, a dropped Excel file follows the chat to a newly chosen agent, the notch shrinks over
+  Raven's own tabs and stays after the window closes.
+- Not checked: a live model task shown in the notch, reaching for the notch while Raven moves the mouse (rule covered by
+  service tests only), the waveform with a real microphone, more than one display, display scaling changes.
+- Installer rebuilt 2026-12-25 (260 MB, unsigned) and installed silently; app and service files match the build. The
+  packaged service read an Excel and a Word file. First start kept all 45 chats, with Gemini ready, Chrome connected and
+  the notch and window visible. No task run in the installed copy yet.
+
+## T-LIVE-01 · 2026-12-22 · Live screen feed and browser control, Windows 11
+
+- Service suite: 469 passed, 9 skipped (`test_screen_feed.py` covers masking, retention, clips and settling).
+- Desktop typecheck, build and offline Electron smoke passed (`liveScreen` added to its allowed preload list). Live view checked in the built renderer with stand-in frames at 1100 × 700,
+  880 × 610, 600 × 560 and 520 × 420, normal and enlarged. Not seen yet inside Electron with a real task.
+- Installer rebuilt 2026-12-22 (259 MB, unsigned), installed silently, app files match the build, service healthy in 3 s.
+  No PC task run in the installed copy yet.
+- Real screen, no picture saved: grab 0.06 s, 20 frames in 5 s, about 20 KB each, clip in 0.18 s, masked areas black.
+- Live Gemini 3.1 Flash-Lite, before the final fixes: "Open Chrome and search YouTube for lofi music" completed in
+  86 s but also played a video nobody asked for. "Search YouTube for lofi music" failed twice (13 repeated failing
+  steps, then no focused app). Mouse takeover paused the task as intended.
+- Live, final code (Gemini 3.1 Flash-Lite), each run once: "Open Calculator and work out 12 times 7" 23.8 s (typing into
+  Calculator was refused, it recovered with the buttons and answered 84); "Search YouTube for lofi music" 15.8 s, one
+  step, new tab, nothing extra opened; "What is on my screen right now?" 7.6 s, no input sent.
+- Live, just before the first-step wording: "Search YouTube for lofi music" took 3 steps in 33 s without typing the words, then paused when the
+  user took the mouse. Calculator and screen-description tasks paused at once for the same reason. Answers took 5 to 8 s.
+- First decision only, real Gemini with a synthetic YouTube screen and no PC input: 8 of 8 first steps were sensible and
+  every search included the words. With YouTube already in front the model searches in that tab, not a new one.
+
+## T-UI-02 · 2026-12-20 · Responsive desktop and export previews
+
+- TypeScript and desktop build passed. Run `pwsh -File scripts/smoke.ps1` for the offline send, reply,
+  isolated preload, resize and invalid preview path checks. Passed at 460 × 400, 720 × 480 and 1280 × 760.
+- Launch the packaged Windows executable with an isolated copy of the T-SWORD-01 session. Check Settings,
+  history drawer, browser mode and PC control. Open the session and check all three file rows and Preview.
+  Passed at compact, intermediate and wide sizes. See `tests/evidence/raven-ui/*.png`.
+- With simulated voice IPC in the test process, Ctrl+M enabled listening and switched back to muted.
+  Emulating reduced motion brought active animations from five to zero. No audio capture or live provider
+  call was part of this UI check.
+
+## T-SWORD-01 · 2026-12-20 · Unattended general modeling, Windows
+
+Tested the packaged Raven desktop and bundled service without changing the application, adding modeling
+helpers or preparing assets. Each run had a fresh chat, isolated service data and one user message, with
+no mid-run input. In runs 03–05, model and timeout settings applied only to the test process.
+
+| Run | Gemini | Observed result |
+| --- | --- | --- |
+| 01 | 3.1 Flash Lite | Exhausted six builds using a radial tool for a non-radial object. No export. |
+| 02 | 3.1 Flash Lite | More descriptive silhouette brief. Exported and revised, but 1.8 m long with a blunt tip and 30 UV triangle pairs overlapping within materials. |
+| 03 | 3.8 Flash | Returned a script above the 10,000 character input limit. Subsequent 503 responses paused the task. |
+| 04 | 3.5 Flash | Timed out before modeling began. |
+| 05 | 3.5 Flash Lite | Same brief as runs 02–04. Completed in 34 seconds after independently replacing a rejected scene deletion. |
+
+Run 05 requested a one-metre medieval arming sword below 5,000 triangles with a pointed blade, swept
+crossguard, leather grip and faceted pommel. The model used ordinary Blender geometry and materials.
+Raven corrected winding, triangulated n-gons, generated UVs, reopened the project and rendered the reimported GLB.
+The saved design matched the successful Gemini tool call. An independent read of the GLB found one mesh,
+four closed component shells, 362 triangles, dimensions of 952.5 × 220 × 50 mm, consistent edges and zero
+positive-area UV overlaps across the full layout. Three PBR materials use constant color, metallic and roughness
+values. No texture images or game engine tests. Local app evidence is in tests/evidence/sword-autonomous-05/raven.png.
+
+## T-COIN-02 · 2026-12-20 · Autonomous Blender builds on Windows
+
+- Start with a new PC control chat, isolated data directory and live Gemini key. Keep the existing Blender window
+  open and unsaved. Submit one request for a new British pound prop at 23.43 mm by 2.8 mm, below 3,000 triangles,
+  with two metals, crown, denomination, Tudor rose, curved lettering, milling, UVs and both project and game files.
+  Provide no code, geometry, corrections, intermediate assets or follow-up instructions in the request.
+- The first trial kept retrying a bad cylinder and was stopped. A later run corrected its profile twice and exported
+  but used a text label for a motif and confused two unit systems. Added drawing primitives, build guidance, checks,
+  a retry budget and preview feedback. Another trial completed from scratch in 22 seconds. The first packaged run
+  took 24 seconds, with the beaded border crowding the reverse lettering. Added automatic spacing and arc wrapping.
+- Direct Blender 5.2.2 tests verified removal of a deliberately loose vertex on a box and interruption of a running
+  worker without partial output. The automated integration test also rejects model-supplied save commands and
+  verifies a separate eight-sided test asset. Run with RAVEN_TEST_BLENDER=1 on Windows with Blender installed.
+- Agent suite including real Blender integration passed 440 tests with 8 skipped. Scripted tests cover invalid
+  measurements, staged publication, cancellation, provider retries, review images and false success claims.
+
+- Final packaged run with Gemini 3.1 Flash Lite and Blender 5.2.2 took 37 seconds from submission. There was one
+  user message. Gemini supplied millimetres for the surface percentages, received an error, then corrected its own
+  design (100 and 72). The second attempt succeeded and the worker adjusted spacing on both legends. The saved
+  design matched Gemini's final code. The app screenshot is in tests/evidence/pound-autonomous-recheck/raven.png.
+- The new GLB measured 23.43 × 23.43 × 2.8 mm, with 768 triangles, one material, three embedded 2048-square
+  textures and a centred origin. An independent read of the GLB found 386 unique positions, 1,152 closed edges,
+  consistent winding and no positive-area intersections between UV triangles. The preview shows custom artwork,
+  with lettering concentrated on the right of each face. No game engine was used for this test.
+
+## T-COIN-01 · 2026-12-20 · Windows 11, Blender 5.2.2, live providers
+
+- Launched packaged Raven in an isolated data directory. User input paused control. Resuming a saved task worked.
+  The initial mixed-provider run exposed an invalid direct OpenAI request and missing Blender results in plans.
+  Rechecked the direct adapter live before switching to Gemini only.
+- Started from the existing mesh in the Raven-launched Blender window. With a saved OpenAI key and a rotation
+  present, the corrected service used Gemini 3.1 Flash Lite to repair internal geometry with explicit guidance.
+  The first repair left loose edges. A second removed those but misreported width and left one reversed UV quad.
+- Rebuilt the Windows package. Submitted a guided seam correction and measurement through the packaged desktop
+  and bundled service. Confirmed Gemini requests returned HTTP 200 and the plan returned the actual Blender result.
+  Local evidence is in tests/evidence/pound-verified/raven.png. Keep databases, credentials and logs private.
+- Independently checked the mesh and UVs, added relief textures and exported in a separate Blender process.
+  Verified GLB reimport at 23.43 × 23.43 × 2.8 mm, 2,304 triangles, positive volume, consistent winding,
+  no open edges after welding UV and normal splits, one material and three embedded maps.
+- Agent suite passed 428 tests with 8 skipped. Desktop TypeScript and unsigned Windows packaging passed.
+
+## Desktop session results · 2026-12-19 · Windows 11
+
+| ID | Check | Evidence |
+|---|---|---|
+| T-SESSION-01 | Cold capture and recovery | Local model startup originally preceded capture by 3.02 s in an isolated process. The new service opened a real stream in 309 ms while loading, then 35 and 40 ms warm. Timings exclude Electron and recognition. test_session.py gates model loading, simulates denial, disconnect and retry, and rejects stale callbacks. |
+| T-SESSION-02 | Speech to task | SAPI audio fed in real time with local Whisper and the offline provider. A 4.065 s request started at 3.67 s and finalized at 5.55 s. Verify real speech separately. |
+| T-SESSION-03 | Activity and control | Native Windows checks kept foreground and passed hit testing under the status strip. Scripted live Calculator launch, five keys, 12 + 7 verified as 19, box annotation, then clear. Test coverage includes cancellation while queued, paused correction and activity cleanup. Physical takeover timing still needs a user exercise. |
+| T-SESSION-04 | Cross-app tools | Fake Chrome bridge and scripted desktop session in one task, settings validation, same-mode history and existing approval tests. For live validation load the installed extension, connect, then ask for a Wikipedia fact in a new Notepad tab. |
+| T-SESSION-05 | Layout | Electron offline smoke through the isolated preload. Bounds checked at 460 × 400, 720 × 480 and 1280 × 760. In a separate renderer fixture with documents present, Listen, Mute, Pause, corrective Resume and Stop passed at five sizes. |
+| T-SESSION-06 | Packaged build | The Windows app with an isolated profile, offline provider and real default microphone took 155 ms from first Listen click to confirmed active state. Ctrl+M reactivated capture in 112 ms. Mute confirmed through /voice. Action speed and shortcut changes persisted in the service. The bundled native host connected to the frozen service over the authenticated WebSocket. The installer was built without running setup on the user's profile. |
+
 ## How to run
 
 ```powershell

@@ -42,17 +42,20 @@ SCREEN_TAG = "[Raven screen]"
 SUPERSEDED = "[older observation removed: superseded by a newer one]"
 PLAN_STOPPED = {"status": "skipped", "error": {"code": "plan_stopped",
                                               "message": "Not run: an earlier step in this reply failed. Re-plan from the latest observation."}}
+REPEATED = {"status": "failed", "error": {"code": "repeated", "message": (
+    "Not run: this exact call already failed twice. Look at the newest picture and controls, then do something else, or "
+    "answer the user if the request is already done or cannot be done.")}}
 USER_SPEAKING = {"status": "failed", "error": {"code": "user_speaking", "message": (
-    "Not run: the user has not finished the sentence, so Raven does not type their words yet. Do only the steps that "
-    "are already certain, or reply without tools to wait for the full sentence.")}}
+    "Not run: this was planned before the user finished the sentence, so Raven neither types their words nor opens an "
+    "address made from them. Plan it again from the full sentence. If it has not come yet, reply without tools to wait.")}}
 
 
-def _types(call: Any) -> bool:
-    """Does this call type text (alone or as a plan step)?"""
+def _uses_words(call: Any) -> bool:
+    """Does this call type text or open an address (alone or as a plan step), so that half a sentence spoils it?"""
     args = call.arguments if isinstance(call.arguments, dict) else {}
     steps = args.get("steps") if isinstance(args.get("steps"), list) else []
-    return call.name == "desktop_type" or (call.name == "desktop_plan" and any(
-        isinstance(s, dict) and s.get("action") == "type" for s in steps))
+    return call.name in {"desktop_type", "desktop_open_url", "navigate", "fill_element", "desktop_blender_asset", "desktop_blender", "desktop_ae_script"} or (call.name == "desktop_plan" and any(
+        isinstance(s, dict) and s.get("action") in ("type", "open_url", "blender", "ae_script") for s in steps))
 
 
 REDIRECTED = {"status": "skipped", "error": {"code": "user_spoke",
@@ -74,6 +77,22 @@ Safety rules (always):
 - An approval covers that one click, made next: any other change in between (typing, selecting, another click, navigating) cancels it.
 - Sign-in pages, one-time codes and CAPTCHAs are the user's job; Raven hands them over automatically. The payment page is the end: never act there.
 """
+
+def web_rules(connected: bool) -> str:
+    """How PC control works on the web. One way in: two competing instructions sent tasks to a tab they never had."""
+    if not connected:
+        return "\nThe Chrome extension is not connected: work in the browser as in any other app, by sight, mouse and keyboard.\n"
+    return ("\nWeb steps start with desktop_open_url and go on by sight, mouse and keyboard. The Chrome tools below are a "
+            "second way, for long tables and long pages: they work only in a tab that navigate opened, so call navigate "
+            "first; the others appear after it. Never use desktop input in that tab. The rules below apply to those tools.\n"
+            + ACT_SYSTEM_PROMPT)
+
+
+NEEDS_TAB = {"observe_page", "fill_element", "click_element", "select_option", "scroll_page", "extract_table",
+             "expand_region", "request_approval"}  # they act on the tab that navigate opened
+
+UNPROVEN = ("[Raven] Your last step did not succeed: {why} Look at the newest picture. If it shows the request is done, name "
+            "what you see. If not, try another way, or tell the user plainly what is not done. Never report it as done.")
 
 NO_BROWSER_NOTE = ("Browser control is unavailable right now: the Raven Chrome extension is not connected. "
                    "If the user asks you to use the browser, say so instead of pretending.")
@@ -190,7 +209,9 @@ class BrowserAgent:
                  max_steps: int = 24, max_seconds: float = 300.0, max_output_tokens: int = 2048,
                  provider_timeout_s: float = 60.0, on_step=None, control: "TaskControl | None" = None,
                  checkpoint=None, desktop_session: desktop.DesktopSession | None = None,
-                 desktop_footage=None) -> None:
+                 desktop_footage=None, on_activity=None, instructions: str = "") -> None:
+        self.instructions = instructions
+        self.on_activity = on_activity or (lambda label: None)
         self.control = control or TaskControl()
         self.checkpoint = checkpoint  # callable(kind, *, action_id, tool, args, outcome, state) -> None
         self.next_action = 1
@@ -216,6 +237,7 @@ class BrowserAgent:
         """
         state = _TaskBrowser()
         self._goal = goal
+        self._asset_attempts = []
         steps = 0  # steps in this run segment (budget); total counters survive resumes
         if resume:
             messages = messages_from_json(resume["messages"])
@@ -237,7 +259,12 @@ class BrowserAgent:
                 else:
                     state.denied.add(key); decision_note = f"The user DENIED: {waiting['detail']['summary']}. Do not do it; finish or choose another path."
             elif waiting.get("kind") == "handover":
-                if waiting["detail"].get("kind") in CHECKOUT_HANDOVERS:
+                if waiting.get("decision") == "skip":
+                    state.handover_ack.add(waiting["detail"]["key"])
+                    state.checkout_recheck = waiting["detail"].get("kind") in CHECKOUT_HANDOVERS
+                    decision_note = ("The user SKIPPED the step you handed over. Do not do it and do not ask again. "
+                                     "Finish what is possible without it and say it was left out.")
+                elif waiting["detail"].get("kind") in CHECKOUT_HANDOVERS:
                     state.checkout_recheck = True
                     decision_note = "The user resumed checkout. Call observe_page first to verify that the step is complete."
                 else:
@@ -253,7 +280,7 @@ class BrowserAgent:
                 for a in resume.get("artifacts", []):
                     self.docs.changed[a["id"]] = a
             # Revalidate the owned tab; element ids from before are never reused (snapshot stays None).
-            tab_note = "Raven has no tab yet."
+            tab_note = "" if self.desktop_session else "Raven has no tab yet."
             if resume.get("tab_id") and self.bridge is not None and self.bridge.connected:
                 try:
                     await self.bridge.call("tab_info", {"tab_id": resume["tab_id"]}, timeout_s=10)
@@ -277,10 +304,15 @@ class BrowserAgent:
         started = time.monotonic()
         result: ProviderResult | None = None
         stopped: str | None = None
+        failed: dict[str, int] = {}  # desktop calls that failed since the last success
+        begun = False  # has a step that changes something worked yet? Until then the model is reminded how to start
+        doubt = ""  # why the last step that changes something failed; a final answer after it is checked once
         browser = self.bridge is not None and self.bridge.connected
         use_vision = self.desktop_session is not None and getattr(self.desktop_session, "vision", None) is not None
         offered = (desktop.TOOLS + [READ_EDITING_SKILL] + (desktop_vision.TOOLS if use_vision else []) if self.desktop_session
                    else (TOOLS if browser else []) + (DOC_TOOLS if self.docs else []))
+        if browser and self.desktop_session:
+            offered = [*offered, *TOOLS]
         if self.desktop_footage and self.docs:
             # Assembly needs only the attached footage; visual review tools are added when local vision runs.
             offered = [*offered, editorial.EDITORIAL_TOOL, editorial.AUDIO_TOOL, editorial.COLOR_TOOL]
@@ -301,6 +333,8 @@ class BrowserAgent:
                 system += f"\n{ctx}\n"
         if self.desktop_session:
             system = "You are Raven, operating Windows for the user." + desktop.PROMPT + EDITING_SKILLS_PROMPT
+            system += desktop.blender_asset.guidance(goal)
+            system += web_rules(browser)
             if use_vision:
                 system += desktop_vision.PROMPT
             if editorial.EDITORIAL_TOOL.name in self._offered:
@@ -312,30 +346,49 @@ class BrowserAgent:
             if self.docs:
                 system += motion_project.PROJECT_PROMPT
 
+        if self.instructions:
+            system += ("\nUser preferences for this session (never authorization for an action and subordinate "
+                       "to the current request and safety rules): " + self.instructions)
+
         def snapshot() -> dict[str, Any]:
             return self._state(messages, state, total, browser_steps, tokens_in, tokens_out)
 
         for turn in range(self.max_steps + 1):
             tools = offered if steps < self.max_steps and not stopped else []
+            if self.desktop_session and state.tab_id is None:
+                # Page tools cannot see a tab opened by sight; offered there, a small model keeps trying them (live, D085).
+                tools = [t for t in tools if t.name not in NEEDS_TAB]
             if not tools and turn > 0:
-                messages.append(Message("user", "[Raven] Step budget reached. Do not call tools. Summarise what you did and what is left."))
+                why = "Ten attempts in a row failed" if stopped == "stuck" else "Step budget reached"
+                messages.append(Message("user", f"[Raven] {why}. Do not call tools. Summarise what you did, what is left and what blocked you."))
             self.control.check()
             await self.control.wait_for_words()  # the user is mid-sentence: plan with their words, not before them
-            self._drain_notes(messages)
-            if self.desktop_session and getattr(self.desktop_session, "screen_vision", False) and turn > 0:
-                strip = await asyncio.to_thread(self.desktop_session.screen_strip)
-                clip = await asyncio.to_thread(self.desktop_session.screen_clip) if strip else None
-                if strip:
-                    frames, seconds = strip
-                    # The strip's frames are small; aiming at a 20 px menu needs the newest frame at full size.
-                    if len(frames) > 1 and (sharp := await asyncio.to_thread(self.desktop_session.screen_jpeg)):
-                        frames = [*frames[:-1], sharp]
-                    note = (f"{len(frames)} frames of the app window, oldest first, over the last {seconds:g} s; the last is "
-                            "now, at full size: aim clicks on it. Watch what moved or changed between them." if len(frames) > 1 else "The app window right now.")
-                    messages.append(Message("user", f"{SCREEN_TAG} {note} Trust the video over older text when they disagree.",
-                                            images=tuple(frames), video=clip[0] if clip else None))
+            if self.control.notes:
+                self._drain_notes(messages)
+                self._checkpoint("resumed", state=snapshot())
+            if (self.desktop_session and getattr(self.desktop_session, "screen_vision", False) and turn > 0
+                    and messages[-1].role == "tool" and messages[-1].name == "desktop_blender_asset"):
+                build = json.loads(messages[-1].text)
+                if build.get("status") == "succeeded" and build.get("files"):
+                    preview = await asyncio.to_thread(desktop.blender_asset.review_image, build["files"][-1])
+                    if preview:
+                        messages.append(Message("user", f"{SCREEN_TAG} Both views of the exported GLB. Compare with "
+                                                "the brief. If important details are missing or overlap, correct your "
+                                                "design and rebuild. Otherwise report the verified files.",
+                                                images=(preview,)))
+            elif (self.desktop_session and getattr(self.desktop_session, "screen_vision", False)
+                    and (view := getattr(self.desktop_session, "view_screen", None))
+                    and (seen := await asyncio.to_thread(view))):
+                images, video, note = seen
+                check = (f"\nThe user's request: {goal[:600]}\nIf the picture shows it is done, answer now without tools. "
+                         f"Otherwise take the next step.{'' if begun else ' ' + desktop.START}") if turn else (
+                             f"\nThe user's request: {goal[:600]}\n{desktop.START}")
+                messages.append(Message("user", f"{SCREEN_TAG} {note} Trust what you see over older text when they "
+                                        f"disagree.{check}", images=tuple(images), video=video))
             req = ProviderRequest(system=system, messages=compact(messages), tools=tools,
                                   max_output_tokens=self.max_output_tokens, timeout_s=self.provider_timeout_s, temperature=0.2)
+            self.control.check()
+            self.on_activity("Checking progress" if turn else "Planning")
             self.control.phase = "model"
             try:
                 try:
@@ -346,9 +399,14 @@ class BrowserAgent:
                     result = await self.provider.generate(replace(req, max_output_tokens=8192))
             finally:
                 self.control.phase = "idle"
+            self.control.check()
             tokens_in += result.input_tokens or 0
             tokens_out += result.output_tokens or 0
             if not result.tool_calls or not tools:
+                if tools and doubt:
+                    messages += [Message("assistant", result.text or "(no reply)"), Message("user", UNPROVEN.format(why=doubt))]
+                    doubt = ""
+                    continue
                 if tools and (self.control.notes or self.control.awaiting_words or self.control.redirect):
                     # The user said more, or is still saying it: answer the whole request before finishing.
                     messages.append(Message("assistant", result.text or "(no reply)"))
@@ -388,12 +446,26 @@ class BrowserAgent:
                         # Write-ahead record: if Raven stops before the outcome is saved, the action is uncertain.
                         self._checkpoint("before_action", action_id=action_id, tool=call.name, args=_audit_args(call.arguments),
                                          state=snapshot())
+                    self.on_activity(activity_label(call.name))
                     self.control.phase = "tool"
+                    attempt = f"{call.name} {json.dumps(call.arguments, sort_keys=True, default=str)}"
                     try:
-                        out = (USER_SPEAKING if self.control.expect_until > time.monotonic() and _types(call)
+                        out = (USER_SPEAKING if (self.control.notes or self.control.expect_until > time.monotonic()) and _uses_words(call)
+                               else REPEATED if failed.get(attempt, 0) >= 2
                                else await self.execute(task_id, state, call, total))
                     finally:
                         self.control.phase = "idle"
+                    if self.desktop_session and isinstance(out, dict) and call.name in MUTATING & self._offered and out is not USER_SPEAKING:
+                        doubt = _failure(out)
+                        begun = begun or out.get("status") == "succeeded"
+                    if self.desktop_session and isinstance(out, dict):
+                        # A small model can repeat one refused call until the budget is gone (live, 2026-12-22).
+                        if out.get("status") == "succeeded":
+                            failed.clear()
+                        elif out is not USER_SPEAKING:
+                            failed[attempt] = failed.get(attempt, 0) + 1
+                            if sum(failed.values()) >= 10:
+                                stopped = "stuck"
                     messages.append(Message("tool", json.dumps(out, separators=(",", ":"), ensure_ascii=False),
                                             call_id=call.call_id, name=call.name))
                     self._checkpoint("after_action", action_id=action_id, tool=call.name, args=_audit_args(call.arguments),
@@ -416,12 +488,26 @@ class BrowserAgent:
                 self.on_step(_step_line(call, out))
                 messages.append(Message("tool", json.dumps(out, separators=(",", ":"), ensure_ascii=False),
                                         call_id=call.call_id, name=call.name))
-            self._drain_notes(messages)  # once per turn, after all of the assistant message's tool results
+            steered = bool(self.control.notes)
+            self._drain_notes(messages)
+            if steered:
+                self._checkpoint("resumed", state=snapshot())
             if steps >= self.max_steps:
                 stopped = stopped or "step_budget"
 
         assert result is not None
         text = result.text.strip() or ("I stopped before finishing." if stopped else "Done.")
+        if self._asset_attempts:
+            completed = [r for r in self._asset_attempts if r.get("files")]
+            if not completed:
+                text = "Blender did not produce a verified asset. " + self._asset_attempts[-1]["error"]["message"]
+            else:
+                files = completed[-1]["files"]
+                if self._asset_attempts[-1] is not completed[-1]:
+                    text = "The revision failed. The previous verified build is available."
+                missing = [p for p in files if p not in text]
+                if missing:
+                    text += "\n\n" + "\n".join(missing)
         if self._edit_attempts and not self._edit_done:
             # The model may summarise a plan it never managed to build; say plainly that no edit exists.
             text = ("No edit was made: After Effects did not complete the assembly. Last error: "
@@ -475,7 +561,20 @@ class BrowserAgent:
     async def execute(self, task_id: str, st: _TaskBrowser, call: ToolCall, n: int) -> dict[str, Any]:
         if call.name not in getattr(self, "_offered", TOOL_NAMES):
             return _err("unknown_tool", f"There is no tool named {call.name!r}.")
-        if self.desktop_session:
+        if self.desktop_session and call.name not in TOOL_NAMES:
+            if st.checkout_recheck:
+                return _err("checkout_recheck", "Observe checkout before continuing.", status="blocked")
+            if call.name in MUTATING:
+                st.approved.clear()
+            if call.name == "desktop_hand_over":
+                schema = next(tool.parameters for tool in desktop.TOOLS if tool.name == call.name)
+                if problem := validate_args(schema, call.arguments):
+                    return _err("bad_arguments", problem)
+                out = await asyncio.to_thread(self.desktop_session.execute, call.name, call.arguments)
+                if out.get("status") == "succeeded":
+                    step, how = (" ".join(call.arguments[k].split()) for k in ("step", "how"))
+                    st.waiting = {"kind": "handover", "reason": step, "detail": {"key": f"user_step:{n}", "kind": "user_step", "hint": how}}
+                return out
             if call.name == READ_EDITING_SKILL.name:
                 return read_editing_skill(call.arguments) or _err("bad_arguments", "Choose an installed editing skill.")
             if call.name == editorial.EDITORIAL_TOOL.name:
@@ -529,6 +628,13 @@ class BrowserAgent:
             # A plan checks the pause and stop flags between its steps, not only between model calls.
             self.desktop_session.should_stop = lambda: bool(
                 self.control.pause_reason or self.control.cancel_reason or self.control.interrupted)
+            if call.name == "desktop_blender_asset":
+                if len(self._asset_attempts) >= 6:
+                    return _err("build_limit", "Build retry limit reached. Report the last result and stop.")
+                self.desktop_session.asset_goal = self._goal
+                result = await asyncio.to_thread(self.desktop_session.execute, call.name, call.arguments)
+                self._asset_attempts.append(result)
+                return result
             return await asyncio.to_thread(self.desktop_session.execute, call.name, call.arguments)
         if call.name in DOC_TOOL_NAMES:
             assert self.docs is not None
@@ -826,6 +932,15 @@ def _err(code: str, message: str, *, status: str = "failed") -> dict[str, Any]:
     return {"status": status, "error": {"code": code, "message": message}}
 
 
+def _failure(out: dict[str, Any]) -> str:
+    """Why a step did not succeed, in its own words. Empty when it did, or when the step is left to the user."""
+    step = next((s for s in out.get("steps") or [] if s.get("status") != "succeeded"), {})
+    error = out.get("error") or {}
+    if out.get("status") == "succeeded" or error.get("code") == "needs_user":
+        return ""
+    return str(error.get("message") or step.get("error") or "it was only partly done.")[:300]
+
+
 def _brief(result: dict[str, Any], observation: dict[str, Any] | None) -> dict[str, Any]:
     out: dict[str, Any] = {"status": result.get("status", "failed")}
     if result.get("error"):
@@ -838,8 +953,22 @@ def _brief(result: dict[str, Any], observation: dict[str, Any] | None) -> dict[s
     return out
 
 
+def activity_label(name: str) -> str:
+    """Only fixed action names go on the public overlay, never typed text, URLs or tool arguments."""
+    return {
+        "desktop_blender_asset": "Building a Blender asset",
+        "desktop_launch": "Opening app", "desktop_open_url": "Opening page", "desktop_focus": "Switching apps", "desktop_windows": "Finding window",
+        "desktop_observe": "Reading controls", "desktop_mouse": "Using pointer", "desktop_show": "Pointing", "desktop_hand_over": "Marking your step",
+        "desktop_plan": "Running steps", "desktop_type": "Typing", "desktop_key": "Pressing keys",
+        "desktop_click": "Clicking", "desktop_check_text": "Checking result", "desktop_verify_text": "Checking text",
+        "desktop_ae_script": "Editing in After Effects", "desktop_blender": "Editing in Blender",
+        "navigate": "Opening page", "observe_page": "Reading page", "fill_element": "Filling field",
+        "click_element": "Clicking in Chrome", "extract_table": "Reading table",
+    }.get(name, name.replace("_", " ").capitalize() if name in TOOL_NAMES | DOC_TOOL_NAMES | desktop.TOOL_NAMES else "Working")
+
+
 def _step_line(call: ToolCall, out: dict[str, Any]) -> str:
-    target = call.arguments.get("target_id") or call.arguments.get("table_id") or call.arguments.get("url") or ""
+    target = call.arguments.get("target_id") or call.arguments.get("table_id") or call.arguments.get("url") or call.arguments.get("app") or ""
     code = (out.get("error") or {}).get("code")
     culprit = (out.get("evidence") or {}).get("obscured_by")
     detail = f" ({code}{f': covered by {culprit}' if culprit else ''})" if code else ""
@@ -849,17 +978,18 @@ def _step_line(call: ToolCall, out: dict[str, Any]) -> str:
 def compact(messages: list[Message]) -> list[Message]:
     """Keep only the newest observation in full; older ones become a short stub (they are superseded)."""
     keys = ('"observation"', '"desktop_observation"')
-    last_obs = max((i for i, m in enumerate(messages) if m.role == "tool" and any(k in m.text for k in keys)), default=-1)
+    latest = {key: max((i for i, m in enumerate(messages) if m.role == "tool" and key in m.text), default=-1)
+              for key in keys}
     last_screen = max((i for i, m in enumerate(messages) if m.text.startswith(SCREEN_TAG)), default=-1)
     out: list[Message] = []
     for i, m in enumerate(messages):
         if m.text.startswith(SCREEN_TAG) and i != last_screen:
             continue  # only the newest frame is worth its tokens
-        if m.role == "tool" and i != last_obs and any(k in m.text for k in keys):
+        if m.role == "tool" and any(k in m.text and i != latest[k] for k in keys):
             try:
                 data = json.loads(m.text)
                 for key in ("observation", "desktop_observation"):
-                    if key in data:
+                    if key in data and i != latest[f'"{key}"']:
                         data[key] = SUPERSEDED
                 m = Message("tool", json.dumps(data, separators=(",", ":"), ensure_ascii=False), call_id=m.call_id, name=m.name)
             except ValueError:

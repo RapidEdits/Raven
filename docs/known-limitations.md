@@ -4,32 +4,44 @@ Kept current with each milestone. Anything not listed in `docs/requirements.md` 
 
 ## Current (milestones 1–4)
 
-- **Recovery is per process, not per machine.** Tasks survive a service restart or crash; the Chrome tab survives only if Chrome kept running. The desktop does not yet start or restart the service itself (supervision comes with packaging).
+- The notch appears on the main display only. Reaching for it while Raven moves the mouse has not been tried with a live task.
+- Attached files are read as text: up to 25 MB and about 40,000 characters each. Scanned PDFs, pictures and old .doc or
+  .xls files are not read. Raven reads a copy of the content and never changes the attached file.
+- Choosing another agent starts a new chat. Files attached since the window opened go along; older ones must be attached again.
+
+- Inline model actions recognize standard Raven Blender export paths in replies. Moved or renamed files
+  need to be located manually. Preview displays the saved PNG up to 8 MB. It is a static render.
+
+- T-SWORD-01 showed that a verified GLB can still miss the shape and scale requested and have overlapping
+  UV triangles. The current tool argument validator also limits design scripts to 10,000 characters.
+
+- Blender automation can leave partial edits if a script fails after changing a mesh. Verify topology, dimensions
+  and UVs before using a result. Live scene scripts cannot save or export. New asset requests use a separate
+  Blender worker that saves .blend and .glb files in fresh folders. Existing scene export remains separate.
+- The automatic checks cover closed mesh props, UV area and bounds, topology and export consistency. They do
+  not certify all UV overlaps, intersecting solids, visual fidelity or compatibility with every game engine.
+  Relief tools support a single profiled body with one straight outer wall. Complex assemblies may need revisions.
+  Visual review needs screen vision. New builds allow six attempts per run and up to 150 seconds per worker.
+  User input can pause a desktop task. A completed build remains on disk even if a later revision fails.
+- An explicit Gemini provider and model bypass cross-provider rotation. A Gemini outage or quota limit can stop a task.
+
+- **Recovery is per process, not per machine.** Tasks survive a service restart or crash; the Chrome tab survives only if Chrome kept running. The installed app starts its own service. A failed service can be restarted by reopening Raven.
 - **A resumed task re-reads pages.** Element ids never survive a checkpoint by design, so resuming costs at least one fresh observation.
 - **Inferred values can be wrong.** The model marks estimates as (inferred), as required, but in T-E2E-10 one inferred diameter was 0.07% off.
 - **One browser task at a time;** a second waits for the browser lease.
 
-- **Office files are generated from Raven's typed tables.** The Word renderer supports titles, summaries, tables, notes and sources. Excel supports editable tables, filters, subtotal formulas and native charts. Imported DOCX/XLSX changes, arbitrary Excel formulas, pivot tables and drag-and-drop are outside the current workflow.
+- **Office files are generated from Raven's typed tables.** The Word renderer supports titles, summaries, tables, notes and sources. Excel supports editable tables, filters, subtotal formulas and native charts. Imported DOCX/XLSX changes, arbitrary Excel formulas, pivot tables are outside the current workflow.
 - **Excel interactivity lives in Excel.** Raven's preview shows the saved model at the selected version. Filtering and recalculation are available after opening the workbook. If an Office file is edited externally, Raven asks before starting a new version from its saved model.
 - **Motion graphics use the installed After Effects and FFmpeg.** Raven creates projects and imports local native AEPs up to 64 MiB. Imported revisions cover composition titles, duration, static text, transform keyframe times and Bezier easing between editable adjacent keys. Linked footage in the selected composition must resolve on the machine. The renderer starts from a blank project. After Effects 2020 is verified on Windows.
 - **Blender (D076).** Raven scripts only a Blender it opened itself (with its bridge); a Blender the user opened
   is driven by sight only, which is unreliable with Flash-Lite. The script sandbox is a guard rail, not a security
   boundary. Files, imports/exports and add-ons are refused, so Raven cannot save or render to disk in Blender yet.
-- **PC control sends the driven window's picture to the model (D075, 2026-12-19).** One window, never the whole desktop, newest frame only; blocked apps never appear. Turn it off with `RAVEN_SCREEN_VISION=0`. Anything visible in that window (documents, messages) reaches the model provider. Verified live on Notepad only.
-- **PC control (older note, before D075) sees Windows accessibility controls.** It operates supported open apps and stops input if the selected app loses foreground focus. The API receives the typed prompt and sanitized interface metadata. Video pixels, screenshots and document contents stay on the PC. After Effects exposed its menus in the readiness check. Its viewer and timeline still need an observation method that keeps footage local.
-- **Skydive mode is partial.** Teach overlay, takeover, change summaries and multi-step plans are built (S1-S4). Raven
-  still observes after each step instead of continuously (`docs/skydive-goal.md`). Any app except a blocklist can be
-  controlled through accessibility. Apps with few accessible controls fall back to local vision (roles, labels and
-  positions only, about 40 s per look, tried on Calculator only). The model cannot read app output; it can only ask
-  whether a given word or number is shown (true or false, one bit per call). Risky buttons and common send and delete
-  shortcuts are left to the user; app-specific shortcuts outside that list are not known, and Calculator's Delete
-  (Clear Entry) is held too.
-  Multi-step plans cut model calls 4-6.5x on measured Notepad tasks. Windows 11 menu items are chosen through
-  accessibility (Invoke), not a mouse click. Measured on Notepad only so far.
-  Any key press during a desktop task pauses it, including typing in the Raven app itself.
-- **Voice (Skydive S6) is checked with synthetic speech only.** Real-microphone use, noisy rooms and accents are
-  untested. While Listen is on, any speech is taken as meant for Raven: it holds and steers a running task.
-  Live transcription does not use the chat's name hints yet. There is no wake word or hotkey, only the Listen button.
+- **Live screen (D083).** With screen vision enabled, the provider receives the whole monitor that holds the driven window. Password managers, terminals and security windows are blacked out; every other visible window (chats, email, bank pages) is sent. One monitor only. Video needs ffmpeg; without it the model gets stills. Disable this in Settings or set `RAVEN_SCREEN_VISION=0`.
+- **Browsers by sight (D083).** Without the extension, Raven clicks and types in the user's own browser from the picture and Windows accessibility data. Password, payment, send and delete checks rely on control names, so they are less certain than the extension's: an unlabelled or oddly named web button can be missed. When the site a request names is already in front, Raven may work in that tab instead of a new one.
+- **PC task quality depends on the free model.** Flash-Lite can pick a wrong target or do more than asked.
+- **PC scope.** With the extension connected, Chrome also offers structured page data in Raven-owned tabs. Loading the unpacked extension and granting site permissions remain Chrome user actions. See the [capability comparison](skydive-goal.md).
+- **Takeover.** PC input pauses on physical movement or keystrokes. Use Resume to return control. A dispatched browser click, application script or render may finish. Stop cannot undo completed actions. The activity strip is on the primary monitor. Windows secure desktops and excluded apps are outside PC control.
+- **Voice.** Local English Whisper files must already be available. Listen treats nearby speech as instructions. Audio capture was exercised with the default microphone, and transcription with synthetic speech. Recognition accuracy on natural speech and noisy rooms is unmeasured. Wake detection remains experimental.
 - **Research tasks are token-heavy.** About 140,000–150,000 input tokens for three Wikipedia articles, and the model sometimes revisits pages it already recorded. The free tier's 10 requests a minute per model means a three-item research task finishes on the fallback model.
 - **"user" sources are taken on trust.** The service verifies URL sources against pages Raven observed, but cannot verify that the user really stated a value marked "user".
 - **Chat messages show raw Markdown** (e.g. `**bold**`); the documents panel is formatted.
@@ -43,8 +55,7 @@ Kept current with each milestone. Anything not listed in `docs/requirements.md` 
   Typing into an old restored Notepad tab once produced garbled text during a live rotation run; cause unknown.
   A model in the rotation gets one attempt per request: when every listed model fails at once (a 429 or 503 on a
   one-model rotation), the request fails instead of retrying.
-- **Launching apps (D074).** Raven opens apps listed in the Start menu only (not arbitrary .exe files). It can open
-  Chrome but not operate it in PC control yet. The app list is read once per task (about 2 s).
+- **Launching apps (D074).** Raven opens apps listed in the Start menu only (not arbitrary .exe files). The app list is read once per task (about 2 s).
 - **Installer (D073).** Unsigned, so Windows SmartScreen warns on first run ("More info", "Run anyway"). 259 MB,
   mostly the speech libraries. Browser tasks in the installed app still need the dev Chrome setup: the native host
   (`scripts\install-native-host.ps1`) runs from the repo's Python environment. Closing the window quits the app and
@@ -100,6 +111,12 @@ Kept current with each milestone. Anything not listed in `docs/requirements.md` 
 
 - Live replica v2 (Juice) is only partly faithful. Short OCR lines ("The slop is!", "Juicing", "Meet yours") and the end wordmark were dropped by the draft's text filter. A section the model added by hand rendered black around 16 s. Raster art remains labeled placeholders.
 - Gemini 3.1 Flash-Lite needs many resumes on long editorial tasks (503, 429, malformed function calls). One live instruction edit used about 990k input tokens across 26 resumes and 45 plan attempts.
+
+## Web tasks by sight (2026-12-25)
+- In apps other than Chrome and Edge that draw the same way (many modern apps), a private window behind the app still
+  blacks out that part of the picture (D086). Minimise the private window.
+- Raven knows its own tabs in Chrome and Edge only. In other browsers it knows them within one task, and not after a pause.
+- Its list of own tabs is lost when the Raven service restarts; it then treats those tabs as the user's.
 
 ## Voice (milestone 5)
 

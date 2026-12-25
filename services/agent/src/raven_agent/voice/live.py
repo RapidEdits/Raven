@@ -28,8 +28,8 @@ STOP_WORDS = {"stop", "cancel", "never mind", "nevermind", "stop it", "stop that
 # Whisper's usual output for noise or silence; never a request.
 NOISE = {"", "you", "thank you", "thanks for watching", "thank you for watching", "bye", "okay", "hmm", "uh", "um"}
 STILL_SPEAKING = ("\n\n[Raven, not the user: the user is still speaking and this request is unfinished. Start only with "
-                  "steps that are already certain, such as focusing the app. Do not type any of these words yet; the "
-                  "full sentence will follow.]")
+                  "steps that are already certain, such as focusing the app. Do not type any of these words or open an "
+                  "address made from them yet; the full sentence will follow.]")
 
 
 def _norm(text: str) -> str:
@@ -90,8 +90,9 @@ class VoiceDriver:
 
     def __init__(self, runner: Any, chat_id: str, mode: str = "desktop") -> None:
         self.runner, self.chat_id, self.mode = runner, chat_id, mode
-        self.task: str | None = None
+        self.task: str | None = runner.chat_busy(chat_id)
         self.started_text: str | None = None  # this utterance started self.task early, with these words
+        self.interrupting = False
         self.last_partial = ""
         self.partial = ""
         self.log: list[dict[str, Any]] = []  # what happened, for the status endpoint and live measurements
@@ -116,6 +117,10 @@ class VoiceDriver:
         self._event("started", text)
 
     def speech_started(self) -> None:
+        active = self.runner.chat_busy(self.chat_id)
+        if active:
+            self.task = active
+        self.interrupting = self._running()
         self._event("speech")
         if self._running():
             self.runner.hold(self.task)  # stop before the next action; the words decide what comes next
@@ -129,7 +134,7 @@ class VoiceDriver:
                 self.runner.expect(self.task, 2.5)  # still speaking: the task must not finish yet
             return
         now, then = words.split(), before.split()
-        if self._running() or len(now) < 3 or not then or now[:len(then)] != then or words in NOISE:
+        if self.interrupting or self._running() or len(now) < 3 or not then or now[:len(then)] != then or words in NOISE:
             return  # too short, or whisper is still revising the words it already gave
         self.started_text = text  # whisper has stopped revising the start of the sentence: act on it now
         self._start(text + STILL_SPEAKING)
@@ -141,6 +146,9 @@ class VoiceDriver:
         text = clean(text).text if text.strip() else ""
         words = _norm(text)
         started, self.started_text, self.last_partial, self.partial = self.started_text, None, "", ""
+        interrupted, self.interrupting = self.interrupting, False
+        if interrupted and not self._running():
+            return
         if words in NOISE:
             if self._running():  # nothing was said after all: let the task go on
                 self.runner.hold(self.task, 0)
@@ -149,15 +157,14 @@ class VoiceDriver:
             self._event("noise", raw)
             return
         if words in STOP_WORDS:
-            if self._running():
+            if self.task:
                 self.runner.cancel(self.task, "stopped by voice")
             self._event("stopped", text)
             return
         if started is not None:
             if not self._running():
-                if words != _norm(started):
-                    self._start(text)  # the early task already finished: run the whole request
-                return
+                return  # never restart a task that was interrupted while the user spoke
+            self.runner.finish_sentence(self.task, text)
             if words == _norm(started):
                 self.runner.expect(self.task, 0)
             else:  # an extension only adds to the plan; a revised start invalidates it
@@ -183,29 +190,48 @@ class Listener:
         self.blocks: queue.Queue[np.ndarray | None] = queue.Queue()
         self.jobs: queue.Queue[tuple[str, np.ndarray | None] | None] = queue.Queue()
         self.stream: Any = None
+        self.level = 0.0  # loudness of the newest block, 0-1, for the notch's bars
+        self.closed = threading.Event()
+        self.ready = threading.Event()
+        if transcriber is not None:
+            self.ready.set()
+        self.on_error: Callable[[str], None] = lambda message: None
         # Cutting runs apart from transcription, so a new utterance is noticed (and a task held) at once.
         for target, name in ((self._cut, "raven-voice-cut"), (self._transcribe, "raven-voice-stt")):
             threading.Thread(target=target, name=name, daemon=True).start()
+
+    def connect(self, transcriber: Any) -> None:
+        self.transcriber = transcriber
+        self.ready.set()
 
     def start_microphone(self, device: int | None = None) -> None:
         import sounddevice
 
         self.stream = sounddevice.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32", blocksize=800,
-                                              device=device, callback=lambda data, *_: self.blocks.put(data[:, 0].copy()))
+                                              device=device, callback=lambda data, *_: self.blocks.put(data[:, 0].copy()),
+                                              finished_callback=self._disconnected)
         self.stream.start()
 
     def feed(self, block: np.ndarray) -> None:
         self.blocks.put(np.asarray(block, dtype=np.float32))
 
+    def _disconnected(self) -> None:
+        if not self.closed.is_set():
+            self.on_error("Microphone disconnected. Check the default input device and try Listen again.")
+
     def stop(self) -> None:
-        if self.stream is not None:
-            self.stream.stop()
-            self.stream.close()
-            self.stream = None
+        self.closed.set()
+        self.ready.set()
         self.blocks.put(None)
+        stream, self.stream = self.stream, None
+        if stream is not None:
+            stream.close()  # closing an active PortAudio stream aborts pending capture
 
     def _cut(self) -> None:
         while (block := self.blocks.get()) is not None:
+            if self.closed.is_set():
+                break
+            self.level = min(1.0, float(np.sqrt(np.mean(np.square(block)))) * 8) if len(block) else 0.0
             for kind, audio in self.segmenter.feed(block):
                 if kind == "start":
                     self.post(self.driver.speech_started)
@@ -214,13 +240,18 @@ class Listener:
         self.jobs.put(None)
 
     def _transcribe(self) -> None:
+        self.ready.wait()
         while (job := self.jobs.get()) is not None:
+            if self.closed.is_set():
+                break
             kind, audio = job
-            if kind == "partial":
-                if not self.jobs.empty():  # a newer partial or the final is waiting: this one is stale
-                    continue
-                text = self.transcriber.transcribe_samples(audio, self.hints).text
-                self.post(lambda text=text: self.driver.on_partial(text))
-            else:
+            if kind == "partial" and not self.jobs.empty():
+                continue
+            try:
                 text = self.transcriber.transcribe_samples(audio, self.hints).text if audio is not None else ""
-                self.post(lambda text=text: self.driver.on_final(text))
+            except Exception:
+                self.on_error("Local transcription failed. Check the speech model and try Listen again.")
+                return
+            callback = self.driver.on_partial if kind == "partial" else self.driver.on_final
+            self.post(lambda text=text, callback=callback: callback(text))
+

@@ -2,7 +2,66 @@ import type { ChatMessage, ChatSummary, ErrorBody, TaskState } from "../../../..
 
 export type Result<T> = { ok: true; data: T } | { ok: false; error: ErrorBody };
 
+export interface Preferences {
+  speed: "balanced" | "fast" | "deliberate";
+  shortcut: string;
+  instructions: string;
+  vision: boolean;
+  notch: boolean;
+}
+
+/** A saved way of working. null / "Any agent" is built in and uses the general settings. */
+export interface AgentValues {
+  name: string;
+  instructions: string;
+  apps: string[];
+  speed: Preferences["speed"];
+  use_pc: boolean;
+  use_chrome: boolean;
+  read_files: boolean;
+  background: boolean;
+}
+export interface Agent extends AgentValues { id: string }
+
+export type WorkState = "needs_you" | "using_pc" | "waiting" | "background" | "paused";
+export interface Work {
+  id: string;
+  chat_id: string;
+  agent_id: string | null;
+  agent_name: string | null;
+  goal: string;
+  mode: "act" | "desktop";
+  state: WorkState;
+  updated_at: string;
+  label: string | null;
+  elapsed_s: number | null;
+  /** Place in line for the PC, from 1. */
+  position: number | null;
+  waiting: NonNullable<TaskInfo["result"]>["waiting"] | null;
+}
+export interface Overview {
+  tasks: Work[];
+  last: { id: string; chat_id: string; agent_name: string | null; goal: string; status: "completed" | "failed";
+    finished_at: string; text: string | null; artifacts: { id: string; version: number; title: string }[] } | null;
+  agents: Agent[];
+  /** null: Raven itself is in front, so nothing is known about the app behind it. */
+  front_fills_screen: boolean | null;
+  behind_notch: boolean;
+}
+export interface AttachedFile { id: string; name: string; kind: "docx" | "pdf" | "xlsx" }
+
+/** GET /chats adds the agent and the latest task to the shared summary. */
+export interface Chat extends ChatSummary {
+  agent_id?: string | null;
+  agent_name?: string | null;
+  status?: TaskState["status"] | null;
+  status_reason?: string | null;
+}
+
 export interface ServiceStatus {
+  preferences?: Preferences;
+  screen_vision?: boolean;
+  shortcutAvailable?: boolean;
   provider: string;
   model: string | null;
   simulated: boolean;
@@ -29,6 +88,7 @@ export interface TaskInfo {
   chat_id: string;
   status: TaskState["status"];
   status_reason: string | null;
+  mode?: "act" | "desktop";
   resumable: boolean;
   result: {
     message_id?: string;
@@ -40,7 +100,7 @@ export interface TaskInfo {
     note?: string;
     /** Only meaningful while status is "waiting_for_user": it can linger after the task runs again. */
     waiting?: { kind: "approval" | "payment" | "handover"; reason: string; detail?: {
-      summary?: string; kind?: string; key?: string;
+      summary?: string; kind?: string; key?: string; hint?: string;
       /** Approval: the target control and the non-sensitive fields of its form (service data: check types). */
       label?: unknown; role?: unknown; fields?: unknown;
     } | null };
@@ -77,12 +137,18 @@ export interface DocumentDetail {
   };
 }
 
-export interface ChatDetail extends ChatSummary {
+export interface ChatDetail extends Chat {
   messages: ChatMessage[];
 }
 
 export interface VoiceStatus {
   listening: boolean;
+  opening: boolean;
+  /** Loudness of the microphone now, 0-1. */
+  level?: number;
+  loading: boolean;
+  error: string | null;
+  mode: "act" | "desktop" | null;
   chat_id: string | null;
   partial: string;
   task_id: string | null;
@@ -91,13 +157,18 @@ export interface VoiceStatus {
 declare global {
   interface Window {
     raven: {
+      preferences(value: Preferences): Promise<Result<Preferences>>;
+      showAsset(path: string, action: "folder" | "preview"): Promise<Result<string | null>>;
+      clearMarks(): Promise<Result<unknown>>;
+      liveScreen(): Promise<Result<{ frame: string | null; looked_s: number | null; task_id?: string | null }>>;
       status(): Promise<Result<ServiceStatus>>;
-      listChats(): Promise<Result<ChatSummary[]>>;
-      createChat(title?: string): Promise<Result<ChatSummary>>;
+      listChats(): Promise<Result<Chat[]>>;
+      createChat(agentId?: string | null): Promise<Result<Chat>>;
       getChat(chatId: string): Promise<Result<ChatDetail>>;
       sendMessage(chatId: string, text: string, mode?: "act" | "desktop"): Promise<Result<TaskState>>;
       getTask(taskId: string): Promise<Result<TaskInfo>>;
       taskEvents(taskId: string, after: number): Promise<Result<{ events: TaskEvent[]; last_seq: number }>>;
+      steerTask(taskId: string, text: string): Promise<Result<TaskState>>;
       controlTask(taskId: string, action: "pause" | "cancel" | "resume"): Promise<Result<unknown>>;
       approveTask(taskId: string, decision: "approve" | "deny"): Promise<Result<unknown>>;
       chatTasks(chatId: string): Promise<Result<TaskState[]>>;
@@ -108,6 +179,23 @@ declare global {
       getDocument(docId: string, version?: number): Promise<Result<DocumentDetail>>;
       voice(action: "start" | "stop" | "status", chatId?: string, mode?: "act" | "desktop"): Promise<Result<VoiceStatus>>;
       openDocument(docId: string, version?: number, how?: "app" | "folder" | "render"): Promise<Result<{ opened: boolean }>>;
+      overview(): Promise<Result<Overview>>;
+      lastScreen(): Promise<Result<{ frame: string; task_id: string; at: string } | null>>;
+      listApps(): Promise<Result<string[]>>;
+      saveAgent(agentId: string | null, value: AgentValues): Promise<Result<Agent>>;
+      deleteAgent(agentId: string): Promise<Result<unknown>>;
+      runFirst(taskId: string): Promise<Result<unknown>>;
+      skipStep(taskId: string): Promise<Result<unknown>>;
+      chatFiles(chatId: string): Promise<Result<AttachedFile[]>>;
+      chooseFile(): Promise<Result<string | null>>;
+      attachFile(chatId: string, path: string): Promise<Result<AttachedFile>>;
+      removeFile(fileId: string): Promise<Result<unknown>>;
+      pathOf(file: File): string;
+      openRaven(chatId?: string | null, view?: "agents"): Promise<Result<null>>;
+      onOpen(fn: (target: { chatId?: string; view?: string }) => void): () => void;
+      notchShape(shape: { width: number; height: number; driving: boolean }): Promise<Result<null>>;
+      onNotchHover(fn: (inside: boolean) => void): () => void;
+      onNotchOpen(fn: () => void): () => void;
       openaiKey(action: "set" | "remove", key?: string): Promise<Result<{ model?: string; provider: string | null; problem?: string | null }>>;
     };
   }

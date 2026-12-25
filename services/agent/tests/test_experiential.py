@@ -204,7 +204,8 @@ def test_config_errors():
 
 
 def test_experiential_is_the_default_provider(monkeypatch, tmp_path):
-    for var in ("RAVEN_PROVIDER", "RAVEN_HOST"):
+    monkeypatch.setattr("raven_agent.providers.load_openai_api_key", lambda: None)
+    for var in ("RAVEN_PROVIDER", "RAVEN_HOST", "RAVEN_MODEL_ROTATION"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("RAVEN_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("RAVEN_EXPERIENTIAL_MODEL", "deepseek-v4-flash")

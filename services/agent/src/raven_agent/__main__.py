@@ -23,6 +23,11 @@ def main() -> None:
         sys.exit(2)
 
     app = create_app(settings)
+    if settings.desktop_control:
+        from . import overlay
+
+        overlay.start()
+        app.state.runner.activity = overlay.activity
     info = settings.data_dir / "service.json"
     info.write_text(json.dumps({"host": settings.host, "port": settings.port, "pid": os.getpid(),
                                 "started_at": utcnow()}), encoding="utf-8")

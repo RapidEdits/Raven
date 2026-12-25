@@ -15,17 +15,20 @@ restart) → paused | waiting_for_user.
   outcome is reconciled: document actions are checked against the stored versions (decidable); browser
   actions are marked uncertain and the user is asked before continuing if the action could have submitted
   something. Raven never silently re-sends or re-submits.
-* Locks: one active task per chat; one browser-using task at a time (in-memory leases, so a crash cannot leave
-  them stuck).
+* Locks: one active task per chat; one task at a time uses the PC, the rest wait in a visible line the user can
+  reorder (``Line``). Background agents use Chrome or files without the PC, so they only wait for Chrome. The lines
+  are in memory, so a crash cannot leave them stuck.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
+from . import attachments
 from .agent import MUTATING, BrowserAgent, TaskCancelled, TaskControl, TaskPaused, TaskWaiting, close_open_calls, messages_from_json, messages_to_json
 from .bridge import BrowserBridge
 from .config import Settings
@@ -33,6 +36,7 @@ from .desktop import EFFECTS as DESKTOP_EFFECTS, DesktopSession
 from .doc_tools import ARTIFACT_MUTATIONS, DocumentTools
 from .documents.store import DocumentStore
 from .providers.base import Message, ModelProvider, ProviderError, ProviderRequest
+from .db import utcnow
 from .store import NotFound, Store
 
 log = logging.getLogger("raven.tasks")
@@ -57,6 +61,56 @@ class _Active:
     job: asyncio.Task | None = None
     done: asyncio.Event = field(default_factory=asyncio.Event)
     outcome: dict[str, Any] = field(default_factory=dict)
+    label: str = "Preparing"
+    since: float = field(default_factory=time.monotonic)
+    background: bool = False
+
+
+class Line:
+    """A lock whose waiting line can be seen and reordered."""
+
+    def __init__(self) -> None:
+        self.held = False
+        self.owner = ""
+        self.waiting: list[tuple[str, asyncio.Future]] = []
+
+    def locked(self) -> bool:
+        return self.held
+
+    async def acquire(self, task_id: str = "") -> None:
+        if not self.held and not self.waiting:
+            self.held, self.owner = True, task_id
+            return
+        entry = (task_id, asyncio.get_running_loop().create_future())
+        self.waiting.append(entry)
+        try:
+            await entry[1]  # release() hands the lock over and names the new owner
+        except asyncio.CancelledError:
+            if entry in self.waiting:
+                self.waiting.remove(entry)
+            elif entry[1].done() and not entry[1].cancelled():  # handed over in the same moment: pass it on
+                self.release()
+            raise
+
+    def release(self) -> None:
+        self.held, self.owner = False, ""
+        while self.waiting:
+            task_id, turn = self.waiting.pop(0)
+            if not turn.done():
+                self.held, self.owner = True, task_id
+                turn.set_result(None)
+                return
+
+    def order(self) -> list[str]:
+        return [task_id for task_id, _ in self.waiting]
+
+    def first(self, task_id: str) -> bool:
+        entry = next((e for e in self.waiting if e[0] == task_id), None)
+        if entry is None:
+            return False
+        self.waiting.remove(entry)
+        self.waiting.insert(0, entry)
+        return True
 
 
 class TaskRunner:
@@ -68,7 +122,12 @@ class TaskRunner:
         self.bridge = bridge
         self.provider_fn = provider_fn
         self.active: dict[str, _Active] = {}
-        self.browser_lease = asyncio.Lock()
+        self.browser_lease = Line()  # the PC: its mouse, keyboard and screen
+        self.chrome = Line()  # Raven's own Chrome tabs, which a background agent may use while another has the PC
+        self.feed = None  # the live screen feed of the desktop task that is driving (D083)
+        self.feed_task: str | None = None
+        self.last_frame: dict[str, Any] | None = None  # what Raven last saw, kept in memory only
+        self.activity = lambda task_id, label, desktop: None
 
     # ---- start / resume ----------------------------------------------------------------------------------
 
@@ -80,10 +139,27 @@ class TaskRunner:
         busy = self.chat_busy(chat_id)
         if busy:
             raise TaskBusy(busy)
-        prior = [Message(role=m["role"], text=m["text"]) for m in self.store.recent_messages(chat_id, self.settings.history_limit - 1)]
-        task_id, _ = self.store.begin_request(chat_id, text, mode)  # raises NotFound for an unknown chat
+        agent = self.store.chat_agent(chat_id)
+        if agent and mode in ("act", "desktop"):  # the agent decides what it may use, not the caller
+            provider = self.provider_fn()
+            mode = "desktop" if agent["use_pc"] and self.settings.desktop_control and provider and not provider.simulated else "act"
+        history = self.store.desktop_context if mode == "desktop" else self.store.recent_messages
+        prior = [Message(role=m["role"], text=m["text"]) for m in history(chat_id, self.settings.history_limit - 1)]
+        from .voice.live import STILL_SPEAKING
+
+        task_id, _ = self.store.begin_request(chat_id, text.removesuffix(STILL_SPEAKING), mode)  # raises NotFound for an unknown chat
+        if mode in ("act", "desktop") and (agent is None or agent["read_files"]):
+            if files := attachments.prompt(self.store.attachments(chat_id)):
+                prior.insert(0, Message("user", files))
         self._launch(task_id, chat_id, self._run(task_id, chat_id, prior, text, mode, resume=None))
         return task_id
+
+    def skip(self, task_id: str) -> str:
+        """The user will not do the step Raven handed over: continue without it."""
+        waiting = (self.store.latest_state(task_id) or {}).get("waiting") or {}
+        if self.store.task_status(task_id) != "waiting_for_user" or waiting.get("kind") not in ("approval", "handover"):
+            raise NotResumable("nothing_to_skip")
+        return self.resume(task_id, "deny" if waiting["kind"] == "approval" else "skip")
 
     def resume(self, task_id: str, decision: str | None = None) -> str:
         status = self.store.task_status(task_id)
@@ -94,6 +170,8 @@ class TaskRunner:
         if waiting.get("kind") == "approval":
             if decision not in ("approve", "deny"):
                 raise NotResumable("approval_pending")
+        elif decision == "skip" and waiting.get("kind") == "handover":
+            state = {**state, "waiting": {**waiting, "decision": "skip"}}
         elif decision is not None:
             raise NotResumable("no_approval_pending")
         chat_id, text, mode = self.store.user_goal(task_id)
@@ -105,8 +183,12 @@ class TaskRunner:
             summary = (waiting.get("detail") or {}).get("summary", "")
             self.store.log_step(task_id, f"user {'approved' if decision == 'approve' else 'denied'}: {summary}"[:300])
         note = self._resume_note(task_id)
+        if mode == "desktop":
+            note += " Focus the app again and observe its current state before input. Old control IDs are invalid."
         self.store.transition(task_id, "running", "resumed by user")
         prior = [Message(role=m["role"], text=m["text"]) for m in self.store.history_before(chat_id, task_id, self.settings.history_limit - 1)]
+        if mode == "desktop":
+            prior = []
         self._launch(task_id, chat_id, self._run(task_id, chat_id, prior, text, mode, resume=state, resume_note=note))
         return task_id
 
@@ -128,16 +210,24 @@ class TaskRunner:
         if act is None:
             return False
         act.control.pause_reason = reason
-        if act.control.phase == "model" and act.job is not None:
+        act.label = "Pausing"
+        self.activity(task_id, "Pausing", False)
+        if act.control.phase in ("model", "queue") and act.job is not None:
             act.job.cancel()  # nothing outside Raven changes during a model call: stop it now
         return True
+
+    def finish_sentence(self, task_id: str, text: str) -> None:
+        self.store.update_request(task_id, text)
 
     def steer(self, task_id: str, text: str, redirect: bool = True) -> bool:
         """Give a running task what the user just said. ``redirect``: actions planned before it are not run."""
         act = self.active.get(task_id)
-        if act is None:
+        if act is None or act.control.pause_reason or act.control.cancel_reason:
             return False
         act.control.steer(text, redirect)
+        if not text.startswith("The user finished the sentence: "):
+            _, goal, _ = self.store.user_goal(task_id)
+            self.store.update_request(task_id, f"{goal}\n{text}")
         self.store.log_step(task_id, f"you said: {text}"[:300])
         return True
 
@@ -164,7 +254,9 @@ class TaskRunner:
                 return True
             return False
         act.control.cancel_reason = reason
-        if act.control.phase == "model" and act.job is not None:
+        act.label = "Stopping"
+        self.activity(task_id, "Stopping", False)
+        if act.control.phase in ("model", "queue") and act.job is not None:
             act.job.cancel()
         return True
 
@@ -185,10 +277,18 @@ class TaskRunner:
     async def _run(self, task_id: str, chat_id: str, prior: list[Message], text: str, mode: str, *,
                    resume: dict[str, Any] | None, resume_note: str | None = None) -> None:
         act = self.active[task_id]
-        provider = self.provider_fn()
-        lease_held = False
+        lease_held = chrome_held = False
         unwatch = None
+        saved = self.store.chat_agent(chat_id)
+
+        def report(label: str):
+            if not act.control.pause_reason and not act.control.cancel_reason:
+                act.label = label
+                self.activity(task_id, label, unwatch is not None)
+
         try:
+            act.control.check()
+            provider = self.provider_fn()
             if provider is None:
                 self._fail(task_id, "provider_config", "Model provider is not configured.", False)
                 return
@@ -207,21 +307,46 @@ class TaskRunner:
             if use_desktop and (not self.settings.desktop_control or provider.simulated):
                 self._fail(task_id, "desktop_unavailable", "Desktop control needs Windows and a live model API.", False)
                 return
-            if use_desktop or self.bridge.connected:
+            report("Preparing")
+            chrome = self.bridge.connected and (saved is None or saved["use_chrome"])
+            act.background = not use_desktop and (not chrome or bool(saved and saved["background"]))
+            if not act.background:
                 if self.browser_lease.locked():
                     self.store.log_step(task_id, "waiting for another task to finish using the computer")
-                await self.browser_lease.acquire()
+                    report("Waiting for computer")
+                act.control.phase = "queue"
+                await self.browser_lease.acquire(task_id)
                 lease_held = True
+            if chrome and use_desktop and self.chrome.locked():
+                chrome = False  # a background agent has Raven's tabs: this one still works in the browser by sight
+            elif chrome:
+                if self.chrome.locked():
+                    report("Waiting for Chrome")
+                act.control.phase = "queue"
+                await self.chrome.acquire(task_id)
+                chrome_held = True
+            act.control.phase = "idle"
+            act.control.check()
+            act.since = time.monotonic()
+            preferences = self.store.preferences()
+            if saved:
+                preferences = {**preferences, "speed": saved["speed"], "instructions": _instructions(preferences, saved)}
             session = DesktopSession(self.settings.desktop_vision_model) if use_desktop else None
             if session is not None:
-                session.screen_vision = self.settings.screen_vision
+                session.screen_vision = self.settings.screen_vision and preferences.get("vision", True)
+                session.speed = preferences.get("speed", "balanced")
+                session.on_activity = report
+                if saved:
+                    session.allow = {"apps": saved["apps"], "browser": saved["use_chrome"]}
             if hasattr(session, "watch"):
                 loop = asyncio.get_running_loop()
                 unwatch = session.watch(
                     lambda: loop.call_soon_threadsafe(self.pause, task_id, "you took control; resume when ready"),
                     lambda: loop.call_soon_threadsafe(self.cancel, task_id, "stopped with Escape"))
+                self.feed = getattr(session, "feed", None) if session.screen_vision else None
+                self.feed_task = task_id
             agent = BrowserAgent(
-                provider, None if use_desktop else self.bridge,
+                provider, self.bridge if chrome else None, on_activity=report, instructions=preferences.get("instructions", ""),
                 docs=DocumentTools(self.docs, chat_id, task_id),
                 desktop_session=session,
                 desktop_footage=self.docs.footage(chat_id) if use_desktop else None,
@@ -230,7 +355,7 @@ class TaskRunner:
                 max_output_tokens=max(self.settings.max_output_tokens, 4096), provider_timeout_s=self.settings.provider_timeout_s,
                 on_step=lambda line: self.store.log_step(task_id, line), control=act.control,
                 checkpoint=lambda kind, **kw: self.store.add_checkpoint(task_id, kind, **kw))
-            outcome = await agent.run(task_id, [] if use_desktop else prior, text, resume=resume, resume_note=resume_note)
+            outcome = await agent.run(task_id, prior, text, resume=resume, resume_note=resume_note)
             r = outcome.result
             self.store.complete_request(
                 chat_id, task_id, text=outcome.text, provider=r.provider, model=r.model, simulated=r.simulated,
@@ -241,7 +366,7 @@ class TaskRunner:
                 self.store.transition(task_id, "waiting_for_user", exc.reason[:500],
                                       result={"waiting": {"kind": exc.kind, "reason": exc.reason, "detail": exc.detail}})
             tab = (self.store.latest_state(task_id) or {}).get("tab_id")
-            if tab and self.bridge.connected and exc.kind in ("approval", "handover", "payment"):
+            if tab and self.bridge.connected and not (act.background and self.browser_lease.locked()) and exc.kind in ("approval", "handover", "payment"):
                 try:
                     await self.bridge.call("focus_tab", {"tab_id": tab}, timeout_s=5)
                 except Exception:
@@ -277,10 +402,19 @@ class TaskRunner:
             except Exception:
                 pass
         finally:
-            if unwatch:
-                unwatch()
+            try:
+                if unwatch:
+                    if self.feed and (newest := self.feed.latest()):
+                        self.last_frame = {"task_id": task_id, "jpeg": newest[1], "at": utcnow()}
+                    self.feed = self.feed_task = None
+                    unwatch()
+            except Exception:
+                log.exception("Could not release desktop watcher")
+            self.activity(task_id, None, mode == "desktop")
             if lease_held:
                 self.browser_lease.release()
+            if chrome_held:
+                self.chrome.release()
             self.active.pop(task_id, None)
             act.done.set()
 
@@ -347,9 +481,9 @@ class TaskRunner:
                 continue
             status = (cp["outcome"] or {}).get("status")
             line = f"{cp['tool']} {(cp['args'] or {}).get('target_id') or (cp['args'] or {}).get('url') or (cp['args'] or {}).get('title') or ''}".strip()
-            (uncertain if status == "uncertain" else done if status == "succeeded" else []).append(line)
+            (uncertain if status in ("partial", "uncertain") else done if status == "succeeded" else []).append(line)
         return {"completed_effects": done, "uncertain_effects": uncertain,
-                "note": "Stopping does not undo changes already made in the browser or saved documents."}
+                "note": "Stopping does not undo changes already made in apps, the browser or saved files."}
 
     def _resume_note(self, task_id: str) -> str:
         notes = [c for c in self.store.checkpoints(task_id) if c["kind"] == "reconciled"]
@@ -357,6 +491,31 @@ class TaskRunner:
             return ""
         last = notes[-1]
         return f"Last interrupted action {last['action_id']} ({last['tool']}): {(last['outcome'] or {}).get('note', '')}"
+
+    # ---- what every agent is doing, for the notch and the Agents screen ------------------------------------
+
+    def overview(self) -> dict[str, Any]:
+        line = self.browser_lease.order()
+        tasks = []
+        for t in self.store.work(active=True):
+            act = self.active.get(t["id"])
+            if act is None:
+                state = "needs_you" if t["status"] == "waiting_for_user" else "paused"
+            else:
+                state = "waiting" if t["id"] in line else "background" if act.background else "using_pc"
+            tasks.append({
+                "id": t["id"], "chat_id": t["chat_id"], "agent_id": t["agent_id"], "agent_name": t["agent_name"],
+                "goal": t["goal"], "mode": t["mode"], "state": state, "updated_at": t["updated_at"],
+                "label": act.label if act else t["status_reason"],
+                "elapsed_s": round(time.monotonic() - act.since) if act and state != "waiting" else None,
+                "position": line.index(t["id"]) + 1 if state == "waiting" else None,
+                "waiting": t["result"].get("waiting") if state == "needs_you" else None})
+        tasks.sort(key=lambda item: item["position"] or 0)
+        last = next(iter(self.store.work(active=False, limit=1)), None)
+        return {"tasks": tasks, "last": last and {
+            "id": last["id"], "chat_id": last["chat_id"], "agent_name": last["agent_name"], "goal": last["goal"],
+            "status": last["status"], "finished_at": last["updated_at"], "text": last["reply"] or last["status_reason"],
+            "artifacts": last["result"].get("artifacts") or []}}
 
     # ---- restart recovery --------------------------------------------------------------------------------
 
@@ -378,6 +537,18 @@ class TaskRunner:
                 self.store.transition(task_id, "paused", "interrupted by a service restart; resume to continue")
             report.append({"task_id": task_id, "reconciled": reconciled, "needs_user": needs_user})
         return report
+
+
+def _instructions(preferences: dict[str, Any], agent: dict[str, Any]) -> str:
+    """The user's general instructions, then the agent's own, then what it may use (also enforced in code)."""
+    parts = [preferences.get("instructions", ""), agent["instructions"]]
+    if agent["use_pc"] and agent["apps"]:
+        parts.append(f"You may use only these apps: {', '.join(agent['apps'])}"
+                     + (" and the web browser" if agent["use_chrome"] else "")
+                     + ". If the task needs another app, say which one and stop.")
+    elif not agent["use_chrome"]:
+        parts.append("You may not use a web browser.")
+    return "\n".join(p for p in parts if p)
 
 
 def checkpoint_contract(store: Store, task_id: str) -> dict[str, Any]:
