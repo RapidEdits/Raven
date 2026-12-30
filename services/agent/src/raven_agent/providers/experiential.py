@@ -46,6 +46,7 @@ class ExperientialProvider(ResilientProvider):
     label = "Experiential"
     model_env = "RAVEN_EXPERIENTIAL_MODEL"
     simulated = False
+    takes_video = False  # the wire format sends pictures only (D097)
 
     def __init__(
         self,

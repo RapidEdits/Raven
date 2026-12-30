@@ -35,8 +35,10 @@ from .config import Settings
 from .desktop import EFFECTS as DESKTOP_EFFECTS, DesktopSession
 from .doc_tools import ARTIFACT_MUTATIONS, DocumentTools
 from .documents.store import DocumentStore
+from .providers import build_live
 from .providers.base import Message, ModelProvider, ProviderError, ProviderRequest
 from .db import utcnow
+from .steps import seconds
 from .store import NotFound, Store
 
 log = logging.getLogger("raven.tasks")
@@ -104,23 +106,29 @@ class Line:
     def order(self) -> list[str]:
         return [task_id for task_id, _ in self.waiting]
 
-    def first(self, task_id: str) -> bool:
+    def place(self, task_id: str, position: int) -> bool:
+        """Move a waiting task to ``position`` in line, from 1."""
         entry = next((e for e in self.waiting if e[0] == task_id), None)
         if entry is None:
             return False
         self.waiting.remove(entry)
-        self.waiting.insert(0, entry)
+        self.waiting.insert(max(0, position - 1), entry)
         return True
+
+    def first(self, task_id: str) -> bool:
+        return self.place(task_id, 1)
 
 
 class TaskRunner:
     def __init__(self, settings: Settings, store: Store, docs: DocumentStore, bridge: BrowserBridge,
-                 provider_fn: Callable[[], ModelProvider | None]) -> None:
+                 provider_fn: Callable[[], ModelProvider | None],
+                 pc_provider_fn: Callable[[], ModelProvider | None] | None = None) -> None:
         self.settings = settings
         self.store = store
         self.docs = docs
         self.bridge = bridge
         self.provider_fn = provider_fn
+        self.pc_provider_fn = pc_provider_fn  # D097: PC tasks lead with a free model that sees the screen
         self.active: dict[str, _Active] = {}
         self.browser_lease = Line()  # the PC: its mouse, keyboard and screen
         self.chrome = Line()  # Raven's own Chrome tabs, which a background agent may use while another has the PC
@@ -278,7 +286,7 @@ class TaskRunner:
                    resume: dict[str, Any] | None, resume_note: str | None = None) -> None:
         act = self.active[task_id]
         lease_held = chrome_held = False
-        unwatch = None
+        unwatch = live = None
         saved = self.store.chat_agent(chat_id)
 
         def report(label: str):
@@ -288,7 +296,8 @@ class TaskRunner:
 
         try:
             act.control.check()
-            provider = self.provider_fn()
+            settings = self.settings  # with the provider: switching models meanwhile is for the next task
+            provider = ((self.pc_provider_fn() if self.pc_provider_fn else None) if mode == "desktop" else None) or self.provider_fn()
             if provider is None:
                 self._fail(task_id, "provider_config", "Model provider is not configured.", False)
                 return
@@ -341,10 +350,15 @@ class TaskRunner:
             if hasattr(session, "watch"):
                 loop = asyncio.get_running_loop()
                 unwatch = session.watch(
-                    lambda: loop.call_soon_threadsafe(self.pause, task_id, "you took control; resume when ready"),
                     lambda: loop.call_soon_threadsafe(self.cancel, task_id, "stopped with Escape"))
                 self.feed = getattr(session, "feed", None) if session.screen_vision else None
                 self.feed_task = task_id
+                if self.feed and preferences.get("live", True):
+                    feed = self.feed
+                    provider = build_live(settings, provider, lambda: (feed.latest() or (0, None))[1],
+                                          lambda line: self.store.log_step(task_id, line))
+                    live = getattr(provider, "close", None)
+                    session.live = live is not None
             agent = BrowserAgent(
                 provider, self.bridge if chrome else None, on_activity=report, instructions=preferences.get("instructions", ""),
                 docs=DocumentTools(self.docs, chat_id, task_id),
@@ -402,6 +416,11 @@ class TaskRunner:
             except Exception:
                 pass
         finally:
+            if live:
+                try:
+                    await live()
+                except Exception:
+                    log.exception("Could not close the live connection")
             try:
                 if unwatch:
                     if self.feed and (newest := self.feed.latest()):
@@ -496,6 +515,7 @@ class TaskRunner:
 
     def overview(self) -> dict[str, Any]:
         line = self.browser_lease.order()
+        tabs = self.chrome.order()
         tasks = []
         for t in self.store.work(active=True):
             act = self.active.get(t["id"])
@@ -509,6 +529,10 @@ class TaskRunner:
                 "label": act.label if act else t["status_reason"],
                 "elapsed_s": round(time.monotonic() - act.since) if act and state != "waiting" else None,
                 "position": line.index(t["id"]) + 1 if state == "waiting" else None,
+                "steps": t["steps"], "missed": t["missed"],
+                # Work is really being done now: not queued, not stopping. The canvas moves only for these.
+                "moving": bool(act) and state != "waiting" and t["id"] not in tabs
+                          and not act.control.pause_reason and not act.control.cancel_reason,
                 "waiting": t["result"].get("waiting") if state == "needs_you" else None})
         tasks.sort(key=lambda item: item["position"] or 0)
         last = next(iter(self.store.work(active=False, limit=1)), None)
@@ -516,6 +540,13 @@ class TaskRunner:
             "id": last["id"], "chat_id": last["chat_id"], "agent_name": last["agent_name"], "goal": last["goal"],
             "status": last["status"], "finished_at": last["updated_at"], "text": last["reply"] or last["status_reason"],
             "artifacts": last["result"].get("artifacts") or []}}
+
+    def finished(self, limit: int = 60) -> list[dict[str, Any]]:
+        """The last finished tasks, for the board and each agent's last result."""
+        return [{"id": t["id"], "chat_id": t["chat_id"], "agent_id": t["agent_id"], "agent_name": t["agent_name"],
+                 "goal": t["goal"], "status": t["status"], "finished_at": t["updated_at"],
+                 "seconds": seconds(t["created_at"], t["updated_at"]), "text": t["reply"] or t["status_reason"],
+                 "files": len(t["result"].get("artifacts") or [])} for t in self.store.work(active=False, limit=limit)]
 
     # ---- restart recovery --------------------------------------------------------------------------------
 

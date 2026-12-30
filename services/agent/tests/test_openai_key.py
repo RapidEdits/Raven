@@ -1,4 +1,4 @@
-"""D078: paste an OpenAI key, Raven checks it with OpenAI, stores it in Credential Manager and uses Luna."""
+"""D078: paste an OpenAI key, Raven checks it with OpenAI, stores it in Credential Manager and uses GPT-6.1 Terra."""
 import httpx
 import pytest
 
@@ -21,7 +21,7 @@ def saved(monkeypatch):
     return store
 
 
-def models(monkeypatch, status=200, ids=("gpt-6-luna", "gpt-6-sol")):
+def models(monkeypatch, status=200, ids=("gpt-6.1-terra", "gpt-6-sol")):
     async def get(self, url, headers=None):
         assert headers["Authorization"] == f"Bearer {KEY}" and url.endswith("/models")
         return httpx.Response(status, json={"data": [{"id": i} for i in ids]})
@@ -32,10 +32,10 @@ def test_good_key_is_saved_and_never_echoed(settings, saved, monkeypatch):
     models(monkeypatch)
     client = make_client(settings)
     reply = client.post("/settings/openai-key", json={"key": KEY})
-    assert reply.status_code == 200 and reply.json()["model"] == "gpt-6-luna"
-    assert saved == {"key": KEY, "model": "gpt-6-luna"}
+    assert reply.status_code == 200 and reply.json()["model"] == "gpt-6.1-terra"
+    assert saved == {"key": KEY, "model": "gpt-6.1-terra"}
     status = client.get("/status").json()
-    assert status["openai"] == {"configured": True, "model": "gpt-6-luna"} and KEY not in str(status)
+    assert status["openai"] == {"configured": True, "model": "gpt-6.1-terra"} and KEY not in str(status)
 
 
 def test_rejected_key_is_not_saved(settings, saved, monkeypatch):
@@ -44,7 +44,7 @@ def test_rejected_key_is_not_saved(settings, saved, monkeypatch):
     assert reply.status_code == 400 and reply.json()["error"]["code"] == "openai_key_rejected" and not saved
 
 
-def test_key_without_luna_names_what_it_can_use(settings, saved, monkeypatch):
+def test_key_without_terra_names_what_it_can_use(settings, saved, monkeypatch):
     models(monkeypatch, ids=("gpt-6-sol", "gpt-5"))
     reply = make_client(settings).post("/settings/openai-key", json={"key": KEY})
     assert reply.json()["error"]["code"] == "openai_model_unavailable" and "gpt-6-sol" in reply.json()["error"]["message"]
@@ -85,6 +85,6 @@ def test_saved_key_puts_luna_first(monkeypatch, tmp_path):
     request = ProviderRequest("", [], tools=[ToolSchema("desktop_windows", "List apps", {"type": "object"})],
                               max_output_tokens=4096, temperature=0.2)
     body = first.provider.build_body(request, first.provider.model)
-    assert body["reasoning_effort"] == "none"
-    assert body["max_completion_tokens"] == 4096
+    assert body["reasoning"] == {"effort": "low"}
+    assert body["max_output_tokens"] == 8192
     assert {"gateway", "temperature", "max_tokens"}.isdisjoint(body)

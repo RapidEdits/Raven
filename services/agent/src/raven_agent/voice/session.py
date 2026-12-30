@@ -2,27 +2,28 @@
 
 import asyncio
 import logging
-from pathlib import Path
 
 from .live import Listener, VoiceDriver
-from .stt import Transcriber, model_location
+from .models import SpeechModels
 
 log = logging.getLogger(__name__)
 
 
-def _load(path: str) -> Transcriber:
-    from faster_whisper import WhisperModel
-
-    return Transcriber(WhisperModel(path, device="cpu", compute_type="int8", local_files_only=True))
+def _load(models: SpeechModels):
+    return models.load()
 
 
 def _prepare_audio() -> None:
     import sounddevice  # initialise PortAudio without opening the microphone
 
 
+class NoSpeechModel(Exception):
+    """Nothing on this PC can turn speech into text yet; the user is offered the download."""
+
+
 class VoiceSession:
     def __init__(self, settings, runner):
-        self.path = model_location(settings.data_dir, settings.stt_model)
+        self.models = SpeechModels(settings.data_dir / "models", settings.stt_model)
         self.runner = runner
         self.lock = asyncio.Lock()
         self.decoder = None
@@ -31,9 +32,22 @@ class VoiceSession:
         self.opening = False
 
     def warm(self):
-        if Path(self.path).is_dir():
+        asyncio.create_task(self._warm())
+
+    async def _warm(self):
+        if await asyncio.to_thread(self.models.best):  # asking Windows about the graphics card takes a moment
             asyncio.create_task(self._prepare())
             self._load_decoder()
+
+    def download(self):
+        """Fetch the model that suits this PC, then use it from the next time the microphone opens."""
+        loop = asyncio.get_running_loop()
+
+        def ready():
+            self.decoder = None
+            self._load_decoder()
+
+        self.models.start(lambda: loop.call_soon_threadsafe(ready))
 
     async def _prepare(self):
         try:
@@ -43,7 +57,7 @@ class VoiceSession:
 
     def _load_decoder(self):
         if self.decoder is None or (self.decoder.done() and self.decoder.exception()):
-            self.decoder = asyncio.create_task(asyncio.to_thread(_load, self.path))
+            self.decoder = asyncio.create_task(asyncio.to_thread(_load, self.models))
             # Retrieve warm-up errors even when Listen is never pressed. A later start retries.
             self.decoder.add_done_callback(lambda task: None if task.cancelled() else task.exception())
 
@@ -72,6 +86,8 @@ class VoiceSession:
             self.error = None
 
     async def start(self, chat_id, mode):
+        if not await asyncio.to_thread(self.models.best):
+            raise NoSpeechModel
         async with self.lock:
             if self.listener and self.listener.driver.chat_id == chat_id and self.listener.driver.mode == mode:
                 return
@@ -114,7 +130,7 @@ class VoiceSession:
         try:
             decoder = await self.decoder
         except Exception:
-            await self._fail(listener, "Cannot load the local Whisper model. Check " + self.path)
+            await self._fail(listener, "Raven could not start its speech model. Download it again in Settings.")
             return
         if self.listener is listener:
             listener.connect(decoder)

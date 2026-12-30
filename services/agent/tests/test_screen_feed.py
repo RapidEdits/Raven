@@ -178,8 +178,8 @@ class _Watching:
     def watch(self, *_):
         return lambda: None
 
-    def view_screen(self):
-        return ["QQ==", "Qg=="], "dmlkZW8=", "The whole screen."
+    def view_screen(self, with_video=True):
+        return ["QQ==", "Qg=="], "dmlkZW8=" if with_video else None, "The whole screen."
 
     def execute(self, name, args):
         return {"status": "succeeded"}
@@ -206,6 +206,17 @@ def test_the_model_sees_the_screen_before_its_first_step(tmp_path, monkeypatch, 
     assert not any(m.images for r in model.requests for m in r.messages[:-1])  # only the newest look is sent
 
 
+def test_a_model_that_does_not_read_video_gets_no_clip(tmp_path, monkeypatch):
+    monkeypatch.setattr("raven_agent.tasks.DesktopSession", _Watching)
+    model = ScriptedProvider(["Done."])
+    model.takes_video = False
+    with make_client(Settings(data_dir=tmp_path, desktop_control=True, screen_vision=True), model) as client:
+        chat = client.post("/chats", json={}).json()["id"]
+        client.post(f"/chats/{chat}/messages", json={"text": "What is on my screen?", "mode": "desktop"})
+    looked = model.requests[0].messages[-1]
+    assert looked.images == ("QQ==", "Qg==") and looked.video is None
+
+
 def test_live_view_serves_the_newest_frame(tmp_path):
     with make_client(Settings(data_dir=tmp_path), ScriptedProvider([])) as client:
         client.app.state.runner.feed = _Watching(None).feed
@@ -219,7 +230,7 @@ def test_open_url_uses_a_new_tab_and_only_web_addresses(monkeypatch):
     session.user.GetForegroundWindow = lambda: 1
     session._is_browser = lambda handle: True
     session._sample = lambda: None
-    session._settle_input = lambda before=None, still=0.0: None
+    session._settle_input = lambda before=None, still=0.0, page=False: None
     done = []
     session._key = done.append
     for bad in ("file:///C:/x", "javascript:alert(1)", "https://user:pw@site.com", "two words", ""):
@@ -234,6 +245,33 @@ def test_open_url_uses_a_new_tab_and_only_web_addresses(monkeypatch):
     session._open_url("youtube.com/results?search_query=lofi")
     assert typed == [("https://youtube.com/results?search_query=lofi", ["Ctrl+T"])]
     assert done == ["Ctrl+T", "Delete", "Enter"]
+
+
+def test_a_page_counts_as_ready_once_it_has_appeared_and_rests(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(screen.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(screen.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    blank, page = Image.new("L", (100, 100)), Image.new("L", (100, 100), 200)
+    caret = page.copy()
+    caret.paste(0, (0, 0, 2, 10))  # 0.2 percent blinks all the time
+    feed = object.__new__(screen.ScreenFeed)
+
+    def ready(appears):
+        clock[0] = 0.0
+        feed.sample = lambda bounds: blank if clock[0] < appears else (page if int(clock[0] * 10) % 2 else caret)
+        return feed.settle_page(lambda: (0, 0, 1, 1), blank), clock[0]
+
+    changed, took = ready(0.5)
+    assert changed and 1.6 < took < 2.0  # the caret does not hold it up
+    changed, took = ready(1.8)
+    assert changed and took > 2.9  # a blank tab is not mistaken for the page
+    before, blank = blank, Image.new("L", (100, 100), 60)  # the suggestions close, then nothing for a while
+    clock[0] = 0.0
+    feed.sample = lambda bounds: blank if clock[0] < 1.8 else page
+    assert feed.settle_page(lambda: (0, 0, 1, 1), before) and clock[0] > 2.9
+    blank = before
+    changed, took = ready(99)
+    assert not changed and took < 2.5
 
 
 def test_unchanged_moments_are_not_sent_and_long_spans_are_thinned():
@@ -297,6 +335,24 @@ def test_a_task_starts_from_the_window_in_front(monkeypatch):
     images, _, note = session.view_screen()
     assert images == ["window"] and "Paint window" in note and "had this open" in note
     assert "had this open" not in session.view_screen()[2]
+
+
+def test_the_controls_of_an_open_app_are_sent_once():
+    session, looks = object.__new__(DesktopSession), []
+    session.selected, session.identity_window = Window(7, 2, "Calculator"), None
+    session.user = type("U", (), {"GetForegroundWindow": lambda self: 7})()
+
+    def look(changes):
+        looks.append(changes)
+        session.identity_window = session.selected
+        return {"desktop_observation": {"controls": ["d1_1 button: Five"]}}
+
+    session._look = look
+    session._in_browser = lambda: True
+    assert session.first_controls() is None and not looks
+    session._in_browser = lambda: False
+    assert "d1_1 button: Five" in session.first_controls()
+    assert session.first_controls() is None and looks == [False]
 
 
 def test_coordinates_win_over_an_invented_control_name():

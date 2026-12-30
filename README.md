@@ -9,11 +9,11 @@ the connected Raven Chrome extension. While it works, Raven shares live video of
 with password managers, terminals and security windows blacked out. Settings can disable it. See the [capability comparison and limitations](docs/skydive-goal.md).
 
 Agents are saved ways of working with their own instructions, apps and permissions. One uses the PC at a time; the rest
-queue or work in the background. Drop Word, PDF or Excel files on the notch or the window to attach them.
+queue or work in the background. The Agents screen shows them live on a canvas you can arrange, a board or a list. Drop Word, PDF or Excel files on the notch or the window to attach them.
 
 Ctrl+Alt+R opens the notch, or the window when the notch is off. Ctrl+M toggles the microphone in Raven. Enter sends a
-request or correction. Closing the window keeps Raven in the tray. Move the mouse or press a key to pause PC control, then Resume when ready. Press Escape twice within
-600 ms to stop PC control. Mute ends listening. Stop ends the task.
+request or correction. Closing the window keeps Raven in the tray. Moving the mouse or typing does not interrupt Raven. Press Escape twice within
+600 ms to take control and stop the task. Pause and Stop in Raven also work. Settings switches between GPT and Gemini. Mute ends listening. Stop ends the task.
 
 ## Layout
 
@@ -43,6 +43,9 @@ cd apps\extension; npm install; npm run build; cd ..\..
 
 ## Configure the model provider
 
+To use only **GPT-6.1 Terra** (paid, D098): add your OpenAI key under Preferences and set `RAVEN_PROVIDER=openai`.
+Optional: `RAVEN_OPENAI_MODEL` (default `gpt-6.1-terra`) and `RAVEN_OPENAI_EFFORT` (default `low`). No other model is used then.
+
 Default provider: **Experiential Labs gateway** (OpenAI-compatible, https://docs.experientiallabs.ai/docs),
 used with its free models DeepSeek V4.1 Flash and GPT-6 Luna (card-verified accounts). Set `RAVEN_PROVIDER=gemini` and `RAVEN_GEMINI_MODEL` to use the Gemini key exclusively, even with a saved OpenAI key or a model rotation.
 
@@ -55,6 +58,28 @@ powershell -ExecutionPolicy Bypass -File scripts\model-check.ps1           # key
 
 `EXPERIENTIAL_API_KEY` as an environment variable also works. Never put a key in the repo.
 For Gemini: `scripts\set-gemini-key.ps1`, `RAVEN_GEMINI_MODEL`, `RAVEN_PROVIDER=gemini`.
+
+## Faster PC tasks with Live
+
+Live is on unless you turn it off in Settings. Raven keeps one Gemini connection open that watches the screen during a PC task, instead of
+sending a new request for every step. It needs a Gemini key and screen sharing. If it fails, Raven goes on step by step.
+Set `RAVEN_LIVE_MODEL` to use another Gemini Live model. With an OpenRouter key and a free model that sees the screen,
+PC tasks skip Live: that model drives them instead (D097).
+
+## Use OpenRouter's free models
+
+Create a key at https://openrouter.ai/settings/keys and paste it in Raven's Settings. For chat and browser work Raven keeps
+using your own model first and switches to the free ones at its limit. On PC tasks the free models that see the screen
+drive: they watch the live screen and use the desktop tools, and your own model takes over at a limit or a fault. All
+free models share one allowance: 50 requests a day, or 1000 once you have bought 10 credits. Raven rests them at 50
+a day by default (`RAVEN_OPENROUTER_DAILY` changes the count). Set `RAVEN_OPENROUTER_MODELS` (IDs ending in `:free`,
+separated by commas) to choose your own list.
+
+## Work in Excel
+
+Open a workbook and ask, for example "remove 91 from the start of each number" or "add a total column". Raven reads the
+cells and changes them through Excel itself. Say "undo that" to take back its last cell change; Excel's own Ctrl+Z may
+not. It saves only when asked and leaves deleting rows, columns and sheets to you.
 
 ## Build a Blender asset
 
@@ -144,9 +169,10 @@ every edit is a new version and older ones are kept. Values not found are shown 
 
 Talk uses the default microphone and local faster-whisper. Only transcripts enter the task path. The separate
 wake-word experiment uses Vosk.
-Models (about 220 MB) live in `%LOCALAPPDATA%\Raven\models` (not in the repo):
-`vosk-model-small-en-us-0.15` (alphacephei.com, Apache 2.0) and `faster-whisper-base.en` (Hugging Face
-`Systran/faster-whisper-base.en`, MIT).
+The first time you press Talk, Raven offers to download the speech model that suits your PC: 2.2 GB with an NVIDIA card of
+6 GB or more, 0.5 GB otherwise. Settings, Speech shows the same. Afterwards your voice is worked out on this PC, offline.
+Models live in `%LOCALAPPDATA%\Raven\models` (not in the repo): `faster-whisper-large-v3-turbo` or `faster-whisper-small.en`
+(Hugging Face, MIT), and for the wake-word experiment `vosk-model-small-en-us-0.15` (alphacephei.com, Apache 2.0).
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\spike-voice.ps1 -Minutes 5             # say "Raven, <command>"; prints raw + cleaned text

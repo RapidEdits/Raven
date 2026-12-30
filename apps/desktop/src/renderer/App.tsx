@@ -8,6 +8,7 @@ import { AgentSettings } from "./Preferences";
 import { LiveView } from "./LiveView";
 import { Icon, RavenMark } from "./Icons";
 import { CopyButton, Reply } from "./Reply";
+import { SpeechModel } from "./SpeechModel";
 import { ask, readSteps, shorten } from "./work";
 
 /** The task the open chat is following: running (live steps), paused / waiting (resumable) or just stopped. */
@@ -63,6 +64,7 @@ export function App() {
   const [sending, setSending] = useState(false);
   const [controlling, setControlling] = useState(false);
   const [changing, setChanging] = useState(false);
+  const [needsSpeech, setNeedsSpeech] = useState(false); // Talk was pressed without a speech model
   const voiceVersion = useRef(0);
   const seenVoiceTask = useRef<string | null>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -471,10 +473,13 @@ export function App() {
       const id = action === "start" ? await ensureChat() : activeId;
       if (action === "start" && !id) return;
       const r = await window.raven.voice(action, id ?? undefined, mode);
-      if (r.ok) setVoice(r.data);
-      else {
+      if (r.ok) {
+        setVoice(r.data);
+        setNeedsSpeech(false);
+      } else {
         setVoice(null);
-        setError(r.error);
+        if (r.error.code === "voice_model_missing") setNeedsSpeech(true);
+        else setError(r.error);
       }
     } catch (cause) {
       setError({ code: "ipc_failed", message: String(cause), retryable: true });
@@ -625,6 +630,7 @@ export function App() {
   function drop(e: DragEvent) {
     e.preventDefault();
     setDropping(false);
+    if (!e.dataTransfer.files.length) return; // a card or some text, not a file
     setView("now");
     void attachFiles([...e.dataTransfer.files].slice(0, 5).map(window.raven.pathOf));
   }
@@ -675,7 +681,7 @@ export function App() {
       <RavenMark />
       <div className="bar-main"><strong>{queued ? "Waiting for the PC" : work?.label ?? "Working"}</strong>
         <span>{listening ? heard : queued ? (work.position === 1 ? "Next in line" : `Number ${work.position} in line`)
-          : task.mode === "desktop" ? "Move the mouse to take over. Press Esc twice to stop." : "You can keep using your PC."}</span></div>
+          : task.mode === "desktop" ? "Press Esc twice to take control. That stops the task." : "You can keep using your PC."}</span></div>
       {listening ? talk : <button type="button" className="text" onClick={() => { setNoting(true); requestAnimationFrame(() => composerRef.current?.focus()); }}>Change it</button>}
       {!queued && <button type="button" disabled={controlling} onClick={() => void control("pause")} data-testid="pause"><Icon name="pause" size={14} />Pause</button>}
       <button type="button" className="danger" disabled={controlling} onClick={() => void control("cancel")} data-testid="stop"><Icon name="stop" size={14} />{queued ? "Remove" : "Stop"}</button>
@@ -706,6 +712,7 @@ export function App() {
       <button type="button" className="text" onClick={() => void refreshStatus()}>Try again</button></div>}
     {(error || voiceError) && <div className="notice bad" role="alert" data-testid="error"><span>{error?.message ?? voiceError}</span>
       {error && <button type="button" className="text" onClick={() => setError(null)}>Dismiss</button>}</div>}
+    {needsSpeech && !listening && <SpeechModel asked onClose={() => setNeedsSpeech(false)} />}
     {importing && <div className="notice" role="status">Reading what you attached</div>}
     {status?.simulated && <div className="notice" role="status">Offline fixture. Replies are simulated, not from a live model.</div>}
   </>;
@@ -728,7 +735,8 @@ export function App() {
       </header>
 
       <main className={`view-${view}`}>
-        {view === "agents" ? <Agents overview={overview} status={status} refresh={refreshOverview} onOpen={(id) => void openChat(id)} />
+        {view === "agents" ? <Agents overview={overview} status={status} refresh={refreshOverview} onOpen={(id) => void openChat(id)}
+          locked={locked} onGive={(id) => { newChat(); setAgentId(id); }} />
           : view === "history" ? <History chats={chats} onOpen={(id) => void openChat(id)} disabled={locked} />
           : empty ? <div className="ready">
             <h1>What should Raven do?</h1>

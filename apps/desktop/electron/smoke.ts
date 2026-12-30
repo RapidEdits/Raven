@@ -112,6 +112,16 @@ export async function runSmoke(w: BrowserWindow): Promise<void> {
       if (!fits) throw new Error(`Controls clipped at ${width} × ${height}`);
     }
     out.layout = "passed";
+    // A dialog inside the title bar would count as a place to drag the window, and take no clicks (D093).
+    const clickable = await w.webContents.executeJavaScript(`(() => {
+      document.querySelector("button.settings").click();
+      const dialog = document.querySelector("dialog[open]");
+      const ok = !!dialog && [dialog, ...dialog.querySelectorAll("*")].every(e => getComputedStyle(e).getPropertyValue("app-region") === "no-drag");
+      dialog?.close();
+      return ok;
+    })()`);
+    if (!clickable) throw new Error("Settings does not take clicks");
+    out.settings = "passed";
     const denied = await w.webContents.executeJavaScript(
       "window.raven.showAsset('../preview.png', 'preview').then(result => result.ok === false)",
     );
@@ -120,11 +130,11 @@ export async function runSmoke(w: BrowserWindow): Promise<void> {
     const iso = out.isolation as { require: string; process: string; api: string[]; frozen: boolean };
     const isolated = iso.require === "undefined" && iso.process === "undefined" && iso.frozen &&
       JSON.stringify(iso.api) === JSON.stringify([
-        "approveTask", "attachFile", "attachFootage", "chatFiles", "chatTasks", "chooseFile", "clearMarks", "controlTask",
-        "createChat", "deleteAgent", "getChat", "getDocument", "getFootage", "getTask", "importAfterEffects", "lastScreen", "listApps",
+        "approveTask", "attachFile", "attachFootage", "chatFiles", "chatTasks", "chooseFile", "chooseModel", "clearMarks", "controlTask",
+        "createChat", "deleteAgent", "finishedWork", "getChat", "getDocument", "getFootage", "getTask", "importAfterEffects", "lastScreen", "listApps",
         "listChats", "listDocuments", "liveScreen", "notchShape", "onNotchHover", "onNotchOpen", "onOpen", "openDocument", "openRaven",
-        "openaiKey", "overview", "pathOf", "preferences", "removeFile", "runFirst", "saveAgent", "sendMessage", "showAsset", "skipStep",
-        "status", "steerTask", "taskEvents", "voice"]);
+        "openaiKey", "openrouter", "overview", "pathOf", "placeTask", "preferences", "removeFile", "runFirst", "saveAgent", "sendMessage", "showAsset", "skipStep",
+        "status", "steerTask", "taskEvents", "taskSteps", "voice", "voiceModel"]);
     code = isolated && result.kind === "reply" ? 0 : 1;
   } catch (e) {
     out.exception = String(e);

@@ -1,27 +1,19 @@
-"""User takeover during a desktop task: the user's own mouse or keyboard pauses Raven; Escape twice stops it.
+"""Taking control back during a desktop task: Escape twice stops Raven, and nothing else of the user's does (D101).
 
-Low-level hooks see every physical input. Raven's SendInput events carry the injected flag and SetCursorPos never
-reaches the hook (both checked live on Windows 11, 2026-12-17), so only the user's input counts.
-
-Raven's notch at the top of the screen is the exception (D084): going to it, using it and leaving it is not a takeover.
+A low-level hook sees every physical input. Raven's SendInput events carry the injected flag (checked live on Windows 11,
+2026-12-17), so only the user's own Escape counts. The mouse is watched only to know whether they are using Raven's notch.
 """
 
 from __future__ import annotations
 
 import ctypes as ct
-import math
 import threading
 import time
 from ctypes import wintypes as wt
 from typing import Callable
 
-MOVE_PX = 60  # small desk bumps are not a takeover
-GESTURE_S = 0.5  # after a rest this long the next move is measured afresh, so bumps do not add up over a task
-START_S = 1.5  # time to leave the button that started or resumed the task
-QUIET_KEYS = set(range(0xAD, 0xB8))  # volume and media keys reach no app
 DOUBLE_ESC_S = 0.6
-APPROACH_S = 1.2  # time to reach the notch once the pointer clearly heads for it
-LEAVE_S = 0.8  # time to move away from it again
+NOTCH_REST_S = 1.5  # a pointer this long at rest in the notch no longer holds it open while Raven works
 NOTCH_ALIVE_S = 5.0  # the app reports the notch every 2 s
 
 
@@ -43,9 +35,16 @@ class Notch:
         self.rect: tuple[int, int, int, int] | None = None  # left, top, right, bottom
         self.open = False  # it takes the mouse now; otherwise clicks pass through it
         self.seen = -NOTCH_ALIVE_S
+        self.touched = -NOTCH_ALIVE_S  # when the user's own mouse last moved in it
+        self.watching = False  # can Raven tell the user's mouse from its own right now?
 
     def report(self, rect: tuple[int, int, int, int] | None, is_open: bool) -> None:
         self.rect, self.open, self.seen = rect, bool(rect) and is_open, time.monotonic()
+
+    def in_use(self) -> bool | None:
+        """Is the user's own mouse at work in it? A pointer left resting there must not hold Raven up, and Raven's own
+        pointer passing under it must not open it. None when nobody watches the mouse."""
+        return time.monotonic() - self.touched < NOTCH_REST_S if self.watching else None
 
     def alive(self) -> bool:
         return self.rect is not None and time.monotonic() - self.seen < NOTCH_ALIVE_S
@@ -59,97 +58,35 @@ class Notch:
     def covers(self, x: int, y: int) -> bool:
         return self.open and self.has(x, y)
 
-    def heading(self, origin: tuple[int, int], x: int, y: int) -> bool:
-        """Is a move from ``origin`` to (x, y) on its way to the notch: within about 25 degrees, and not past it?"""
-        if not self.alive():
-            return False
-        left, top, right, bottom = self.rect
-        ox, oy = origin
-        tx, ty = min(max(ox, left), right) - ox, min(max(oy, top), bottom) - oy
-        vx, vy = x - ox, y - oy
-        target, moved = math.hypot(tx, ty), math.hypot(vx, vy)
-        return bool(target and moved) and moved <= target + 60 and (tx * vx + ty * vy) / (target * moved) >= 0.9
-
 
 notch = Notch()
-
-
-def _later(seconds: float, then: Callable[[], None]) -> None:
-    timer = threading.Timer(seconds, then)
-    timer.daemon = True
-    timer.start()
 
 
 class Rules:
     """Decides from physical input events; separate from the hooks so it can be tested without Windows input."""
 
-    def __init__(self, on_pause: Callable[[], None], on_stop: Callable[[], None], *, area: Notch = notch,
-                 later: Callable[[float, Callable[[], None]], None] = _later) -> None:
-        self.on_pause, self.on_stop = on_pause, on_stop
-        self.area, self.later = area, later
-        self.in_notch = False
-        self.free_until = -1.0
-        self.approach: float | None = None
-        self.origin: tuple[int, int] | None = None
+    def __init__(self, on_stop: Callable[[], None], *, area: Notch = notch) -> None:
+        self.on_stop, self.area = on_stop, area
         self.last_esc = -1.0
-        self.paused = self.stopped = False
-        self.moved = -1.0
-
-    def begin(self, now: float) -> None:
-        self.free_until = now + START_S
-
-    def button(self, x: int, y: int) -> None:
-        """Button down or scroll, even if the pointer did not move."""
-        if not self.area.has(x, y):
-            self._pause()
+        self.stopped = False
 
     def mouse(self, x: int, y: int, injected: bool, now: float | None = None) -> None:
-        if injected:
-            return
-        now = time.monotonic() if now is None else now
-        if self.area.has(x, y):
-            self.in_notch, self.approach = True, None
-            return
-        if self.in_notch:
-            self.in_notch, self.free_until = False, now + LEAVE_S
-        if now < self.free_until:
-            self.origin, self.moved = (x, y), now
-            return
-        rested, self.moved = now - self.moved > GESTURE_S, now
-        if self.origin is None or rested:  # also right after Raven moved the pointer itself
-            self.origin = (x, y)
-        elif abs(x - self.origin[0]) + abs(y - self.origin[1]) > MOVE_PX:
-            if not self._approaching(x, y, now):
-                self._pause()
-
-    def _approaching(self, x: int, y: int, now: float) -> bool:
-        if not self.area.heading(self.origin, x, y):
-            return False
-        if self.approach is None:
-            self.approach = now
-            self.later(APPROACH_S, lambda: self._pause() if self.approach == now else None)  # stopped short of it
-        return now - self.approach <= APPROACH_S
+        if not injected and self.area.has(x, y):
+            self.area.touched = time.monotonic() if now is None else now
 
     def key(self, vk: int, injected: bool, now: float) -> None:
-        if injected or self.stopped or vk in QUIET_KEYS:
+        if injected or self.stopped:
             return
         if vk == 0x1B and now - self.last_esc <= DOUBLE_ESC_S:
             self.stopped = True
             self.on_stop()
             return
         self.last_esc = now if vk == 0x1B else -1.0
-        self._pause()
-
-    def _pause(self) -> None:
-        if not self.paused:
-            self.paused = True
-            self.on_pause()
 
 
-def watch(on_pause: Callable[[], None], on_stop: Callable[[], None]) -> Callable[[], None]:
-    """Start watching; returns a function that stops it. Callbacks run on the hook thread and must be thread-safe."""
-    rules = Rules(on_pause, on_stop)
-    rules.begin(time.monotonic())
+def watch(on_stop: Callable[[], None]) -> Callable[[], None]:
+    """Start watching; returns a function that stops it. ``on_stop`` runs on the hook thread and must be thread-safe."""
+    rules = Rules(on_stop)
     user, kernel = ct.windll.user32, ct.windll.kernel32
     user.SetWindowsHookExW.argtypes = [ct.c_int, _PROC, ct.c_void_p, wt.DWORD]
     user.SetWindowsHookExW.restype = ct.c_void_p
@@ -161,8 +98,6 @@ def watch(on_pause: Callable[[], None], on_stop: Callable[[], None]) -> Callable
     def mouse(code, message, data):
         if code == 0:
             event = _Mouse.from_address(data)
-            if message in (0x201, 0x204, 0x207, 0x20A, 0x20B, 0x20E) and not event.flags & 0x01:
-                rules.button(event.pt.x, event.pt.y)
             rules.mouse(event.pt.x, event.pt.y, bool(event.flags & 0x01))  # LLMHF_INJECTED
         return user.CallNextHookEx(None, code, message, data)
 
@@ -179,28 +114,21 @@ def watch(on_pause: Callable[[], None], on_stop: Callable[[], None]) -> Callable
     def run() -> None:
         thread_id[0] = kernel.GetCurrentThreadId()
         hooks = [user.SetWindowsHookExW(14, mouse, None, 0), user.SetWindowsHookExW(13, keyboard, None, 0)]
+        notch.watching = bool(hooks[0])
         ready.set()
         msg = wt.MSG()
         while user.GetMessageW(ct.byref(msg), None, 0, 0) > 0:  # low-level hooks need this thread's message loop
             pass
+        notch.watching = False
         for hook in hooks:
             if hook:
                 user.UnhookWindowsHookEx(hook)
 
     threading.Thread(target=run, name="raven-takeover", daemon=True).start()
     ready.wait(2)
-    def unwatch() -> None:
-        def quit_hook():
-            user.PostThreadMessageW(thread_id[0], 0x0012, 0, 0)  # WM_QUIT
 
-        # An in-flight model call can pause before the second Escape reaches this hook.
-        remaining = rules.last_esc + DOUBLE_ESC_S - time.monotonic()
-        if rules.paused and not rules.stopped and remaining > 0:
-            timer = threading.Timer(remaining, quit_hook)
-            timer.daemon = True
-            timer.start()
-        else:
-            quit_hook()
+    def unwatch() -> None:
+        user.PostThreadMessageW(thread_id[0], 0x0012, 0, 0)  # WM_QUIT
 
     return unwatch
 

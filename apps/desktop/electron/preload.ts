@@ -30,6 +30,7 @@ const api = {
   getDocument: (docId: string, version?: number) => ipcRenderer.invoke("raven:getDocument", docId, version),
   voice: (action: "start" | "stop" | "status", chatId?: string, mode?: "act" | "desktop") =>
     ipcRenderer.invoke("raven:voice", action, chatId, mode),
+  voiceModel: (action: "get" | "download" | "cancel") => ipcRenderer.invoke("raven:voiceModel", action),
   showAsset: (path: string, action: "folder" | "preview") => ipcRenderer.invoke("raven:showAsset", path, action),
   openDocument: (docId: string, version?: number, how?: "app" | "folder" | "render") =>
     ipcRenderer.invoke("raven:openDocument", docId, version, how),
@@ -39,6 +40,9 @@ const api = {
   saveAgent: (agentId: string | null, value: unknown) => ipcRenderer.invoke("raven:saveAgent", agentId, value),
   deleteAgent: (agentId: string) => ipcRenderer.invoke("raven:deleteAgent", agentId),
   runFirst: (taskId: string) => ipcRenderer.invoke("raven:runFirst", taskId),
+  placeTask: (taskId: string, position: number) => ipcRenderer.invoke("raven:placeTask", taskId, position),
+  taskSteps: (taskId: string) => ipcRenderer.invoke("raven:taskSteps", taskId),
+  finishedWork: () => ipcRenderer.invoke("raven:finishedWork"),
   skipStep: (taskId: string) => ipcRenderer.invoke("raven:skipStep", taskId),
   chatFiles: (chatId: string) => ipcRenderer.invoke("raven:chatFiles", chatId),
   chooseFile: () => ipcRenderer.invoke("raven:chooseFile"),
@@ -50,6 +54,8 @@ const api = {
   notchShape: (shape: unknown) => ipcRenderer.invoke("raven:notchShape", shape),
   onNotchHover: (fn: (inside: unknown) => void) => on("raven:notchHover", fn),
   onNotchOpen: (fn: () => void) => on("raven:notchOpen", fn),
+  openrouter: (action: "get" | "set" | "remove", key?: string) => ipcRenderer.invoke("raven:openrouter", action, key),
+  chooseModel: (provider: "openai" | "gemini") => ipcRenderer.invoke("raven:chooseModel", provider),
   openaiKey: (action: "set" | "remove", key?: string) => ipcRenderer.invoke("raven:openaiKey", action, key),
 };
 

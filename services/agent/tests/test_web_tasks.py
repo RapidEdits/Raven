@@ -6,12 +6,10 @@ import comtypes
 import pytest
 
 from .conftest import make_client
-from raven_agent import takeover
 from raven_agent.agent import _uses_words
 from raven_agent.config import Settings
 from raven_agent.desktop import DesktopSession
 from raven_agent.providers.base import ToolCall
-from raven_agent.takeover import Notch, Rules
 from .test_voice_live import ScriptedProvider, _desktop_client
 
 GONE = comtypes.COMError(-2147220991, "gone", (None,) * 5)
@@ -165,9 +163,9 @@ def test_the_check_is_made_once_per_failure(tmp_path, monkeypatch):
     assert len(model.requests) == 3
 
 
-def test_typing_with_no_box_focused_points_a_web_search_to_its_address(monkeypatch):
+def test_typing_with_no_box_focused_points_to_the_search_box(monkeypatch):
     out = Chrome(monkeypatch).session().execute("desktop_type", {"text": "easy pasta recipes"})
-    assert out["status"] == "failed" and "desktop_open_url" in out["error"]["message"]
+    assert out["status"] == "failed" and "search box" in out["error"]["message"]
 
 
 def test_how_to_start_is_repeated_until_a_step_has_worked(tmp_path, monkeypatch):
@@ -178,7 +176,7 @@ def test_how_to_start_is_repeated_until_a_step_has_worked(tmp_path, monkeypatch)
         def execute(self, name, args):
             return self.outcomes.pop(0)
 
-        def view_screen(self):
+        def view_screen(self, with_video=True):
             return ["aGk="], None, "The screen now."
     monkeypatch.setattr("raven_agent.tasks.DesktopSession", Seeing)
     model = ScriptedProvider([[OPEN], [OPEN], "The results are open."])
@@ -206,39 +204,3 @@ def test_page_tools_appear_only_once_navigate_has_opened_a_tab():
 def test_a_resumed_pc_task_is_not_sent_to_a_tab_it_never_had():
     from raven_agent.agent import web_rules
     assert "never desktop input" not in web_rules(True) and "desktop_open_url" in web_rules(True)
-
-
-def watcher():
-    events = []
-    return Rules(lambda: events.append("pause"), lambda: events.append("stop"), area=Notch(), later=lambda s, f: None), events
-
-
-def test_small_bumps_do_not_add_up_to_a_takeover():
-    rules, events = watcher()
-    for i in range(20):
-        rules.mouse(100 + 15 * i, 100, False, now=10.0 + 5 * i)
-    assert events == []
-
-
-def test_a_bump_after_raven_moved_the_pointer_is_measured_from_there():
-    rules, events = watcher()
-    rules.mouse(100, 100, False, now=10.0)
-    rules.mouse(1500, 800, True, now=12.0)
-    rules.mouse(1502, 801, False, now=14.0)
-    assert events == []
-    for i in range(6):
-        rules.mouse(1502 + 30 * i, 801, False, now=14.1 + i * 0.02)
-    assert events == ["pause"]
-
-
-def test_leaving_the_resume_button_is_not_a_takeover_but_a_click_or_key_is():
-    rules, events = watcher()
-    rules.begin(10.0)
-    rules.mouse(100, 100, False, now=10.1)
-    rules.mouse(600, 500, False, now=10.8)
-    assert events == []
-    rules.key(0xAF, False, 10.9)  # volume up
-    assert events == []
-    rules.button(600, 500)
-    assert events == ["pause"]
-    assert takeover.START_S <= 2

@@ -1,9 +1,12 @@
 import { useEffect, useState } from "react";
 import { frameUrl } from "./work";
 
-/** The screen as Raven sees it, private windows already black: live while it works, then the last frame it saw. */
-export function LiveView({ taskId, live, waiting, onFrame }: { taskId: string; live: boolean; waiting: boolean; onFrame: (has: boolean) => void }) {
-  const [view, setView] = useState<{ frame: string; note: string; live: boolean } | null>(null);
+export interface Screen { frame: string; note: string; live: boolean }
+
+/** The screen as Raven sees it, private windows already black: live while it works, then the last frame it saw.
+ *  taskId null: the last frame of any task. */
+export function useScreen(taskId: string | null, live: boolean, waiting = false): Screen | null {
+  const [view, setView] = useState<Screen | null>(null);
 
   useEffect(() => {
     let disposed = false;
@@ -21,19 +24,23 @@ export function LiveView({ taskId, live, waiting, onFrame }: { taskId: string; l
       } else {
         const r = await window.raven.lastScreen().catch(() => null);
         if (disposed) return;
-        if (r?.ok && r.data?.task_id === taskId) {
+        if (r?.ok && r.data && (taskId === null || r.data.task_id === taskId)) {
           const at = new Date(r.data.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
           setView({ frame: r.data.frame, live: false, note: `${waiting ? "Waiting for you, last frame" : "Last frame"} ${at}` });
-        } else {
-          setView(null);
-          timer = setTimeout(() => void poll(), 1000); // the frame is saved a moment after the task stops
-        }
+          if (taskId !== null) return;
+        } else setView(null);
+        timer = setTimeout(() => void poll(), taskId === null ? 3000 : 1000); // the frame is saved a moment after the task stops
       }
     }
     void poll();
     return () => { disposed = true; clearTimeout(timer); };
   }, [taskId, live, waiting]);
 
+  return view;
+}
+
+export function LiveView({ taskId, live, waiting, onFrame }: { taskId: string; live: boolean; waiting: boolean; onFrame: (has: boolean) => void }) {
+  const view = useScreen(taskId, live, waiting);
   const has = !!view;
   useEffect(() => { onFrame(has); return () => onFrame(false); }, [has, onFrame]);
 

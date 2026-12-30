@@ -14,6 +14,7 @@ KEYRING_GEMINI_USER = "gemini_api_key"
 KEYRING_EXPERIENTIAL_USER = "experiential_api_key"
 KEYRING_OPENAI_USER = "openai_api_key"
 KEYRING_OPENAI_MODEL = "openai_model"
+KEYRING_OPENROUTER_USER = "openrouter_api_key"
 PROVIDERS = ("experiential", "gemini", "offline_fixture")
 
 
@@ -42,13 +43,16 @@ class Settings:
     host: str = "127.0.0.1"
     port: int = 47821
     provider: str = "experiential"
+    only: bool = False  # D102: the user picked this provider in Settings, so no other model steps in
     desktop_control: bool = False
-    openai_model: str = "gpt-6-luna"  # D078: used first when the user has saved an OpenAI key
+    openai_model: str = "gpt-6.1-terra"  # D098: the only model when RAVEN_PROVIDER is openai
     openai_base_url: str = "https://api.openai.com/v1"
+    openai_effort: str = "low"  # none, low, medium, high: more thinks longer and costs more
     screen_vision: bool = False  # D075: send the driven window's screenshot to the model, like Skydive
     desktop_vision_model: str | None = None
-    stt_model: str = "base.en"  # local faster-whisper model name or folder (D052)
+    stt_model: str = ""  # empty: the best speech model on this PC (D094); a name or folder overrides it
     gemini_model: str | None = None
+    live_model: str = "gemini-4-live"  # D091: used for PC tasks when the user turns Live on
     # Tried in order when the active model hits a rate limit or quota (429). Configured, never hardcoded.
     gemini_fallback_models: tuple[str, ...] = ()
     provider_timeout_s: float = 60.0
@@ -60,6 +64,8 @@ class Settings:
     # Skydive S7: "provider:model[@rpm], ..." in order of preference; empty = RAVEN_PROVIDER alone.
     model_rotation: str = ""
     model_rpm: int = 10
+    openrouter_models: tuple[str, ...] = ()  # D089: free model IDs in order; empty = Raven's own choice
+    openrouter_daily: int = 50  # D097: Raven stops using free OpenRouter models at this many requests in a UTC day
     max_output_tokens: int = 1024
     history_limit: int = 20
     system_prompt: str = field(
@@ -73,7 +79,7 @@ class Settings:
 
     @property
     def configured_model(self) -> str | None:
-        return {"gemini": self.gemini_model, "experiential": self.experiential_model}.get(self.provider)
+        return {"openai": self.openai_model, "gemini": self.gemini_model, "experiential": self.experiential_model}.get(self.provider)
 
     @property
     def db_path(self) -> Path:
@@ -94,8 +100,9 @@ class Settings:
             desktop_control=os.name == "nt",
             screen_vision=os.environ.get("RAVEN_SCREEN_VISION", "1") != "0",
             desktop_vision_model=os.environ.get("RAVEN_DESKTOP_VISION_MODEL") or None,
-            stt_model=os.environ.get("RAVEN_STT_MODEL") or "base.en",
+            stt_model=os.environ.get("RAVEN_STT_MODEL") or "",
             gemini_model=os.environ.get("RAVEN_GEMINI_MODEL") or None,
+            live_model=os.environ.get("RAVEN_LIVE_MODEL") or "gemini-4-live",
             gemini_fallback_models=_list_env("RAVEN_GEMINI_FALLBACK_MODELS"),
             provider_timeout_s=float(_int_env("RAVEN_PROVIDER_TIMEOUT_S", 60)),
             gemini_attempt_timeout_s=float(_int_env("RAVEN_ATTEMPT_TIMEOUT_S", _int_env("RAVEN_GEMINI_ATTEMPT_TIMEOUT_S", 20))),
@@ -104,8 +111,11 @@ class Settings:
             experiential_fallback_models=_list_env("RAVEN_EXPERIENTIAL_FALLBACK_MODELS"),
             experiential_base_url=os.environ.get("RAVEN_EXPERIENTIAL_BASE_URL") or "https://api.experientiallabs.ai/v1",
             model_rotation=os.environ.get("RAVEN_MODEL_ROTATION", "").strip(),
-            openai_model=os.environ.get("RAVEN_OPENAI_MODEL") or "gpt-6-luna",
+            openai_model=os.environ.get("RAVEN_OPENAI_MODEL") or "gpt-6.1-terra",
+            openai_effort=os.environ.get("RAVEN_OPENAI_EFFORT") or "low",
             openai_base_url=os.environ.get("RAVEN_OPENAI_BASE_URL") or "https://api.openai.com/v1",
+            openrouter_models=_list_env("RAVEN_OPENROUTER_MODELS"),
+            openrouter_daily=_int_env("RAVEN_OPENROUTER_DAILY", 50),
             model_rpm=_int_env("RAVEN_MODEL_RPM", 10),
             max_output_tokens=_int_env("RAVEN_MAX_OUTPUT_TOKENS", 1024),
             history_limit=_int_env("RAVEN_HISTORY_LIMIT", 20),
@@ -158,3 +168,23 @@ def clear_openai() -> None:
             keyring.delete_password(KEYRING_SERVICE, user)
         except Exception:  # already absent
             pass
+
+
+def load_openrouter_api_key() -> str | None:
+    return _load_key("OPENROUTER_API_KEY", KEYRING_OPENROUTER_USER)
+
+
+def save_openrouter(key: str) -> None:
+    """Stored in Windows Credential Manager only; never written to a file or a log."""
+    import keyring
+
+    keyring.set_password(KEYRING_SERVICE, KEYRING_OPENROUTER_USER, key)
+
+
+def clear_openrouter() -> None:
+    import keyring
+
+    try:
+        keyring.delete_password(KEYRING_SERVICE, KEYRING_OPENROUTER_USER)
+    except Exception:  # already absent
+        pass

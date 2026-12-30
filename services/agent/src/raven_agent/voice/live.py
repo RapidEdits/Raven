@@ -38,12 +38,15 @@ def _norm(text: str) -> str:
 
 class Segmenter:
     """Loudness-based utterance cutter. ``feed`` takes mono float32 blocks at 16 kHz and returns events:
-    ("start", None) when speech begins, ("partial", audio) while it goes on, ("final", audio) after a pause."""
+    ("start", None) when speech begins, ("partial", audio) while it goes on, ("pause", audio) at a short silence and
+    ("final", audio) once the silence lasts. People stop for breath inside a request: cut at 0.7 s, theirs arrived in
+    pieces (the user's records, 2026-12-26). The words heard at the pause are already acted on, so waiting costs little."""
 
-    def __init__(self, silence_end: float = 0.7, partial_every: float = 0.6, preroll: float = 0.3,
+    def __init__(self, silence_end: float = 1.3, pause: float = 0.45, partial_every: float = 0.6, preroll: float = 0.3,
                  min_speech: float = 0.3, max_utterance: float = 20.0) -> None:
         self.silence_end, self.partial_every, self.min_speech = silence_end, partial_every, min_speech
-        self.max_utterance = max_utterance
+        self.max_utterance, self.pause = max_utterance, pause
+        self.paused = False  # a "pause" was reported and nothing was said since
         self.preroll: deque[np.ndarray] = deque()
         self.preroll_seconds = preroll
         self.floor = 0.004  # noise floor (RMS), adapted while nobody speaks
@@ -68,17 +71,24 @@ class Segmenter:
             self.speaking, self.audio = True, [*self.preroll, block]
             self.preroll.clear()
             self.voiced, self.silence, self.since_partial, self.length = seconds, 0.0, 0.0, seconds
+            self.paused = False
             return [("start", None)]
         self.audio.append(block)
         self.length += seconds
         self.since_partial += seconds
         self.voiced += seconds if loud else 0.0
         self.silence = 0.0 if loud else self.silence + seconds
+        self.paused = self.paused and not loud
         if self.silence >= self.silence_end or self.length >= self.max_utterance:
             self.speaking = False
             audio = np.concatenate(self.audio)
             self.audio = []
             return [("final", audio)] if self.voiced >= self.min_speech else [("final", None)]
+        if self.paused:
+            return []  # nothing new to transcribe
+        if self.silence >= self.pause and self.voiced >= self.min_speech:
+            self.paused, self.since_partial = True, 0.0
+            return [("pause", np.concatenate(self.audio))]
         if self.since_partial >= self.partial_every and self.voiced >= 0.5:
             self.since_partial = 0.0
             return [("partial", np.concatenate(self.audio))]
@@ -140,6 +150,16 @@ class VoiceDriver:
         self._start(text + STILL_SPEAKING)
         if self._running():
             self.runner.expect(self.task, 2.5)
+
+    def on_pause(self, text: str) -> None:
+        """A short silence: "stop" acts now, anything else counts as words so far."""
+        if _norm(clean(text).text if text.strip() else "") in STOP_WORDS:
+            if self._running():
+                self.runner.cancel(self.task, "stopped by voice")
+                self._event("stopped", text)
+            return
+        self.last_partial = text  # the words are complete as far as they go: no second hearing needed
+        self.on_partial(text)
 
     def on_final(self, text: str) -> None:
         raw = text
@@ -236,22 +256,25 @@ class Listener:
                 if kind == "start":
                     self.post(self.driver.speech_started)
                 else:
-                    self.jobs.put((kind, audio))
+                    # Nothing was said since the pause: its words are the final ones, so they are not worked out twice.
+                    self.jobs.put(("repeat" if kind == "final" and audio is not None and self.segmenter.paused else kind, audio))
         self.jobs.put(None)
 
     def _transcribe(self) -> None:
         self.ready.wait()
+        text = ""
         while (job := self.jobs.get()) is not None:
             if self.closed.is_set():
                 break
             kind, audio = job
-            if kind == "partial" and not self.jobs.empty():
+            if kind == "partial" and not (self.jobs.empty() and getattr(self.transcriber, "partials", True)):
                 continue
             try:
-                text = self.transcriber.transcribe_samples(audio, self.hints).text if audio is not None else ""
+                if kind != "repeat":
+                    text = self.transcriber.transcribe_samples(audio, self.hints).text if audio is not None else ""
             except Exception:
                 self.on_error("Local transcription failed. Check the speech model and try Listen again.")
                 return
-            callback = self.driver.on_partial if kind == "partial" else self.driver.on_final
+            callback = {"partial": self.driver.on_partial, "pause": self.driver.on_pause}.get(kind, self.driver.on_final)
             self.post(lambda text=text, callback=callback: callback(text))
 

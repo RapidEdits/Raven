@@ -119,6 +119,16 @@ function registerIpc(): void {
     if (!isId(taskId)) return invalid("Bad task id.");
     return serviceRequest("POST", `/tasks/${taskId}/first`);
   });
+  handle("raven:placeTask", async (taskId, position) => {
+    if (!isId(taskId)) return invalid("Bad task id.");
+    if (!Number.isInteger(position) || (position as number) < 1 || (position as number) > 100) return invalid("Bad place in line.");
+    return serviceRequest("POST", `/tasks/${taskId}/place`, { position });
+  });
+  handle("raven:taskSteps", async (taskId) => {
+    if (!isId(taskId)) return invalid("Bad task id.");
+    return serviceRequest("GET", `/tasks/${taskId}/steps`);
+  });
+  handle("raven:finishedWork", () => serviceRequest("GET", "/work/finished"));
   handle("raven:skipStep", async (taskId) => {
     if (!isId(taskId)) return invalid("Bad task id.");
     return serviceRequest("POST", `/tasks/${taskId}/skip`);
@@ -197,6 +207,14 @@ function registerIpc(): void {
     if (action !== "pause" && action !== "cancel" && action !== "resume") return invalid("Bad action.");
     return serviceRequest("POST", `/tasks/${taskId}/${action}${action === "resume" ? "?wait=false" : ""}`);
   });
+  handle("raven:openrouter", async (action, key) => {
+    if (action === "get") return serviceRequest("GET", "/settings/openrouter");
+    if (action === "remove") return serviceRequest("POST", "/settings/openrouter-key/remove");
+    if (action !== "set" || typeof key !== "string" || key.length < 20 || key.length > 400) return invalid("Bad key.");
+    return serviceRequest("POST", "/settings/openrouter-key", { key: key.trim() });
+  });
+  handle("raven:chooseModel", async (provider) =>
+    provider === "openai" || provider === "gemini" ? serviceRequest("POST", "/settings/model", { provider }) : invalid("Bad model."));
   handle("raven:openaiKey", async (action, key) => {
     // The key passes straight to the local service, which checks it with OpenAI and keeps it in Credential Manager.
     if (action === "remove") return serviceRequest("POST", "/settings/openai-key/remove");
@@ -211,6 +229,12 @@ function registerIpc(): void {
     if (typeof chatId !== "string" || !ID_RE.test(chatId)) return invalid("Bad chat id.");
     if (mode !== "act" && mode !== "desktop") return invalid("Bad request mode.");
     return serviceRequest("POST", "/voice/start", { chat_id: chatId, mode });
+  });
+  handle("raven:voiceModel", async (action) => {
+    // D094: the service downloads the speech model itself; the user starts it here.
+    if (action === "get") return serviceRequest("GET", "/voice/model");
+    if (action !== "download" && action !== "cancel") return invalid("Bad speech model action.");
+    return serviceRequest("POST", `/voice/model/${action}`);
   });
   handle("raven:approveTask", async (taskId, decision) => {
     if (typeof taskId !== "string" || !ID_RE.test(taskId)) return invalid("Bad task id.");

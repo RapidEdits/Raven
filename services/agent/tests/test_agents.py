@@ -1,4 +1,4 @@
-"""Saved agents, the PC line, attached files, handed-over steps and the notch rule (D084)."""
+"""Saved agents, the PC line, attached files and handed-over steps (D084)."""
 
 import asyncio
 
@@ -8,7 +8,6 @@ from openpyxl import Workbook
 
 from raven_agent import attachments, desktop
 from raven_agent.config import Settings
-from raven_agent.takeover import Notch, Rules
 from raven_agent.tasks import Line, NotResumable
 
 from .conftest import make_client
@@ -145,50 +144,6 @@ def test_reads_pdf_text(tmp_path):
     data += b"trailer<</Size 6/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF" % start
     (tmp_path / "e.pdf").write_bytes(data)
     assert "Total is 31400" in attachments.read(str(tmp_path / "e.pdf"))["text"]
-
-
-def watcher():
-    events, timers, area = [], [], Notch()
-    rules = Rules(lambda: events.append("pause"), lambda: events.append("stop"), area=area,
-                  later=lambda seconds, then: timers.append(then))
-    area.report((800, 0, 1120, 40), True)
-    return rules, events, timers, area
-
-
-def test_going_to_the_notch_using_it_and_leaving_is_not_a_takeover():
-    rules, events, timers, _ = watcher()
-    for i, point in enumerate([(960, 600), (962, 480), (965, 300), (960, 120), (960, 20), (900, 10)]):
-        rules.mouse(*point, False, now=10 + i * 0.1)
-    rules.button(900, 10)
-    timers[0]()  # the pointer arrived, so the deadline has nothing to do
-    rules.mouse(900, 90, False, now=12.0)
-    rules.mouse(880, 300, False, now=12.4)
-    assert events == []
-    rules.mouse(880, 303, False, now=13.0)
-    rules.mouse(700, 500, False, now=13.1)  # still moving after leaving: the user wants the PC
-    assert events == ["pause"]
-
-
-def test_other_moves_and_clicks_still_pause():
-    for point in ((960, 700), (700, 600), (1200, 560)):
-        rules, events, _, _ = watcher()
-        rules.mouse(960, 600, False, now=1)
-        rules.mouse(*point, False, now=1.1)
-        assert events == ["pause"]
-    rules, events, timers, _ = watcher()
-    rules.mouse(960, 600, False, now=1)
-    rules.mouse(960, 400, False, now=1.1)
-    assert events == []
-    timers[0]()  # headed up but never reached the notch
-    assert events == ["pause"]
-    rules, events, _, area = watcher()
-    rules.button(960, 500)
-    assert events == ["pause"]
-    rules, events, _, area = watcher()
-    area.report(None, False)  # notch off: the old rule everywhere
-    rules.mouse(960, 600, False, now=1)
-    rules.mouse(960, 500, False, now=1.1)
-    assert events == ["pause"]
 
 
 async def test_skip_needs_a_step_to_skip(tmp_path):

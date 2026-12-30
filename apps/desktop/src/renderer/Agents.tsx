@@ -1,27 +1,48 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import type { Agent, AgentValues, Overview, ServiceStatus, Work, WorkState } from "./global";
+import { Board, type Days } from "./Board";
+import { Canvas } from "./Canvas";
+import { Actions, detailOf } from "./cards";
+import type { Agent, AgentValues, Finished, Overview, ServiceStatus, Work, WorkState } from "./global";
 import { Icon } from "./Icons";
-import { agentName, ask, clock } from "./work";
+import { ANY } from "./layout";
+import { TaskDetails } from "./TaskDetails";
+import { agentName } from "./work";
 
 const GROUPS: [WorkState, string][] = [
   ["needs_you", "Needs you"], ["using_pc", "Using the PC"], ["waiting", "Waiting for the PC"],
   ["background", "In the background"], ["paused", "Paused"],
 ];
-const PLACES = ["", "Next", "Second in line", "Third in line", "Fourth in line", "Fifth in line"];
+const VIEWS = [["canvas", "Canvas"], ["board", "Board"], ["list", "List"]] as const;
+type AgentsView = (typeof VIEWS)[number][0];
+const VIEW_KEY = "raven.agentsView";
 
 function uses(a: Agent): string {
   const parts = a.use_pc ? (a.apps.length ? a.apps : ["Any app on this PC"]) : [];
   return [...parts, ...(a.use_chrome ? ["Chrome"] : []), ...(a.read_files ? ["Attached files"] : [])].join(", ") || "Answers only";
 }
 
-type Props = { overview: Overview | null; status: ServiceStatus | null; refresh: () => Promise<void>; onOpen: (chatId: string) => void };
+type Props = { overview: Overview | null; status: ServiceStatus | null; refresh: () => Promise<void>; onOpen: (chatId: string) => void;
+  /** Start a task for this agent (null: Any agent) in the Now view. */
+  onGive: (agentId: string | null) => void; locked: boolean };
 
-export function Agents({ overview, status, refresh, onOpen }: Props) {
+export function Agents({ overview, status, refresh, onOpen, onGive, locked }: Props) {
+  const [view, setView] = useState<AgentsView>(() => VIEWS.find(([id]) => id === localStorage.getItem(VIEW_KEY))?.[0] ?? "canvas");
+  const [customizing, setCustomizing] = useState(false);
+  const [details, setDetails] = useState<string | null>(null);
+  const [agent, setAgent] = useState("");
+  const [days, setDays] = useState<Days>("today");
+  const [finished, setFinished] = useState<Finished[]>([]);
   const [editing, setEditing] = useState<Agent | "new" | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const tasks = overview?.tasks ?? [];
-  const user = tasks.find((t) => t.state === "using_pc");
+  const last = `${overview?.last?.id} ${overview?.last?.finished_at}`;
+
+  useEffect(() => {
+    let off = false;
+    void window.raven.finishedWork().then((r) => { if (r.ok && !off) setFinished(r.data); }).catch(() => undefined);
+    return () => { off = true; };
+  }, [last]);
 
   async function run(work: () => Promise<{ ok: boolean; error?: { message: string } }>) {
     setBusy(true);
@@ -35,53 +56,67 @@ export function Agents({ overview, status, refresh, onOpen }: Props) {
       setBusy(false);
     }
   }
+  const act = (work: Parameters<typeof run>[0]) => void run(work);
+
+  function show(id: AgentsView) {
+    setView(id);
+    setDetails(null);
+    setCustomizing(false);
+    localStorage.setItem(VIEW_KEY, id);
+  }
 
   if (editing) return <EditAgent key={editing === "new" ? "new" : editing.id} agent={editing === "new" ? null : editing} status={status}
     onDone={() => { setEditing(null); void refresh(); }} />;
 
-  const row = (t: Work) => {
-    const control = (action: "pause" | "cancel" | "resume") => () => void run(() => window.raven.controlTask(t.id, action));
-    const time = t.elapsed_s !== null ? `, ${clock(t.elapsed_s)} so far` : "";
-    const detail = t.state === "needs_you" ? ask(t).title
-      : t.state === "waiting" ? (t.position === 1 && user ? `Next, after ${agentName(user)}` : PLACES[t.position ?? 0] ?? `Number ${t.position} in line`)
-      : t.state === "paused" ? t.label ?? "Paused" : `${t.label ?? "Working"}${time}`;
-    return <li key={t.id} className="work" data-task-id={t.id}>
-      <span className="who">{agentName(t)}</span>
-      <span className="what"><span title={t.goal}>{t.goal}</span><span className={`detail ${t.state}`}>{detail}</span></span>
-      <span className="actions">
-        {t.state === "needs_you" && <>{ask(t).skip && <button type="button" disabled={busy} onClick={() => void run(() => window.raven.skipStep(t.id))}>Skip</button>}
-          <button type="button" className="primary" onClick={() => onOpen(t.chat_id)}>Show me</button></>}
-        {t.state === "using_pc" && <><button type="button" disabled={busy} onClick={control("pause")}>Pause</button>
-          <button type="button" onClick={() => onOpen(t.chat_id)}>Watch</button></>}
-        {t.state === "waiting" && <><button type="button" disabled={busy} onClick={control("cancel")}>Remove</button>
-          <button type="button" disabled={busy || t.position === 1} onClick={() => void run(() => window.raven.runFirst(t.id))}>Run first</button></>}
-        {t.state === "background" && <><button type="button" className="danger" disabled={busy} onClick={control("cancel")}>Stop</button>
-          <button type="button" onClick={() => onOpen(t.chat_id)}>Open</button></>}
-        {t.state === "paused" && <><button type="button" className="danger" disabled={busy} onClick={control("cancel")}>Stop</button>
-          <button type="button" disabled={busy} onClick={control("resume")}>Resume</button></>}
-      </span>
-    </li>;
-  };
+  const row = (t: Work) => <li key={t.id} className="work" data-task-id={t.id}>
+    <span className="who">{agentName(t)}</span>
+    <span className="what"><span title={t.goal}>{t.goal}</span><span className={`detail ${t.state}`}>{detailOf(t, tasks)}</span></span>
+    <button type="button" className="text" onClick={() => setDetails(t.id)}>Details</button>
+    <Actions task={t} busy={busy} run={act} onOpen={onOpen} />
+  </li>;
 
-  return <div className="page agents-page">
-    <div className="agents-work">
-      <h1>Agents</h1>
-      <p className="muted">One agent uses the PC at a time. The rest wait their turn or work in the background.</p>
-      {error && <p className="notice bad" role="alert">{error}</p>}
-      {GROUPS.map(([state, title]) => {
-        const group = tasks.filter((t) => t.state === state);
-        return group.length > 0 && <section key={state}><h2>{title}</h2><ul className="rows">{group.map(row)}</ul></section>;
-      })}
-      {overview && tasks.length === 0 && <p className="quiet">Nothing is running. Give an agent a task from Now or from the notch.</p>}
-    </div>
-    <aside className="roster" aria-label="Your agents">
-      <div className="roster-head"><h2>Your agents</h2><button type="button" className="primary" onClick={() => setEditing("new")} data-testid="new-agent">New agent</button></div>
-      <ul>
-        {overview?.agents.map((a) => <li key={a.id}><span><strong>{a.name}</strong><span title={uses(a)}>{uses(a)}</span></span>
-          <button type="button" className="text" aria-label={`Edit ${a.name}`} onClick={() => setEditing(a)}>Edit</button></li>)}
-        <li><span><strong>Any agent</strong><span>Everything you allow in Settings</span></span><span className="muted">Built in</span></li>
-      </ul>
-    </aside>
+  const newAgent = <button type="button" className="primary" onClick={() => setEditing("new")} data-testid="new-agent">New agent</button>;
+
+  return <div className="agents-screen">
+    <h1 className="sr-only">Agents</h1>
+    {!customizing && <div className="agents-bar">
+      <div className="view-switch" role="group" aria-label="View">{VIEWS.map(([id, name]) =>
+        <button key={id} type="button" aria-pressed={view === id} data-testid={`view-${id}`} onClick={() => show(id)}>{name}</button>)}</div>
+      <span className="actions">
+        {view === "canvas" && <>{!details && <button type="button" disabled={!overview} data-testid="customize" onClick={() => setCustomizing(true)}>Customize</button>}{newAgent}</>}
+        {view === "board" && <>
+          {!details && <><label className="pick"><span className="sr-only">Agent</span><select value={agent} onChange={(e) => setAgent(e.target.value)}>
+            <option value="">All agents</option>{overview?.agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}<option value={ANY}>Any agent</option></select><Icon name="down" size={13} /></label>
+          <label className="pick"><span className="sr-only">Finished when</span><select value={days} onChange={(e) => setDays(e.target.value as Days)}>
+            <option value="today">Today</option><option value="week">Last 7 days</option><option value="all">All</option></select><Icon name="down" size={13} /></label></>}
+          <button type="button" className="primary" disabled={locked} onClick={() => onGive(agent && agent !== ANY ? agent : null)}>New task</button></>}
+        {view === "list" && newAgent}
+      </span>
+    </div>}
+    {error && <p className="notice bad" role="alert"><span>{error}</span><button type="button" className="text" onClick={() => setError("")}>Dismiss</button></p>}
+    {details ? <TaskDetails key={details} taskId={details} tasks={tasks} busy={busy} run={act} onOpen={onOpen} onClose={() => setDetails(null)} />
+      : !overview ? <p className="muted">Waiting for Raven's service</p>
+      : view === "canvas" ? <Canvas overview={overview} finished={finished} customizing={customizing} busy={busy} locked={locked} run={act}
+        onDone={() => setCustomizing(false)} onDetails={setDetails} onOpen={onOpen} onGive={onGive} onEdit={setEditing} />
+      : view === "board" ? <Board overview={overview} finished={finished} agent={agent} days={days} busy={busy} run={act} onDetails={setDetails} onOpen={onOpen} />
+      : <div className="agents-page">
+        <div className="agents-work">
+          <p className="muted">One agent uses the PC at a time. The rest wait their turn or work in the background.</p>
+          {GROUPS.map(([state, title]) => {
+            const group = tasks.filter((t) => t.state === state);
+            return group.length > 0 && <section key={state}><h2>{title}</h2><ul className="rows">{group.map(row)}</ul></section>;
+          })}
+          {tasks.length === 0 && <p className="quiet">Nothing is running. Give an agent a task from Now or from the notch.</p>}
+        </div>
+        <aside className="roster" aria-label="Your agents">
+          <div className="roster-head"><h2>Your agents</h2></div>
+          <ul>
+            {overview.agents.map((a) => <li key={a.id}><span><strong>{a.name}</strong><span title={uses(a)}>{uses(a)}</span></span>
+              <button type="button" className="text" aria-label={`Edit ${a.name}`} onClick={() => setEditing(a)}>Edit</button></li>)}
+            <li><span><strong>Any agent</strong><span>Everything you allow in Settings</span></span><span className="muted">Built in</span></li>
+          </ul>
+        </aside>
+      </div>}
   </div>;
 }
 

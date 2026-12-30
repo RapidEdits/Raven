@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from typing import Iterator
 
 from .db import utcnow
+from .steps import QUIET
 
 TERMINAL = {"completed", "failed", "cancelled"}
 ALLOWED_TRANSITIONS: dict[str, set[str]] = {
@@ -58,6 +59,16 @@ class Store:
     def save_preferences(self, preferences: dict) -> None:
         with self.tx() as c:
             c.execute("INSERT OR REPLACE INTO settings VALUES ('agent', ?, ?)", (json.dumps(preferences), utcnow()))
+
+    def model_choice(self) -> str | None:
+        """The provider the user picked in Settings (D102); None: the configured one."""
+        with self._lock:
+            row = self.conn.execute("SELECT value_json FROM settings WHERE key='model'").fetchone()
+        return json.loads(row[0]) if row else None
+
+    def save_model_choice(self, choice: str) -> None:
+        with self.tx() as c:
+            c.execute("INSERT OR REPLACE INTO settings VALUES ('model', ?, ?)", (json.dumps(choice), utcnow()))
 
     # ---- agents ---------------------------------------------------------------
 
@@ -331,12 +342,17 @@ class Store:
     def work(self, active: bool, limit: int = 40) -> list[dict]:
         """Unfinished tasks (newest change first), or the last finished ones, with the agent each belongs to."""
         ended = "('completed','failed')"
+        quiet = ",".join(f"'{name}'" for name in QUIET)
+        done = f"task_checkpoints k WHERE k.task_id = t.id AND k.kind = 'after_action' AND k.tool NOT IN ({quiet})"
         where = "t.status IN ('running','paused','waiting_for_user','recovering')" if active else f"t.status IN {ended}"
         with self._lock:
             rows = self.conn.execute(
                 "SELECT t.id, t.chat_id, t.goal, t.status, t.status_reason, t.mode, t.created_at, t.updated_at, t.result_json, "
                 "c.agent_id, a.name AS agent_name, (SELECT m.text FROM messages m WHERE m.task_id = t.id AND m.role = 'assistant' "
-                "ORDER BY m.rowid DESC LIMIT 1) AS reply FROM tasks t JOIN chats c ON c.id = t.chat_id "
+                "ORDER BY m.rowid DESC LIMIT 1) AS reply, "
+                f"(SELECT COUNT(*) FROM {done}) AS steps, "
+                f"(SELECT COUNT(*) FROM {done} AND json_extract(k.outcome_json, '$.status') NOT IN ('succeeded','waiting')) AS missed "
+                "FROM tasks t JOIN chats c ON c.id = t.chat_id "
                 f"LEFT JOIN agents a ON a.id = c.agent_id WHERE {where} AND c.deleted_at IS NULL "
                 "ORDER BY t.updated_at DESC LIMIT ?", (limit,)).fetchall()
         return [{**{k: v for k, v in dict(r).items() if k != "result_json"},

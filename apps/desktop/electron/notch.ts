@@ -15,9 +15,11 @@ let win: BrowserWindow | null = null;
 let shape: Shape = { width: 172, height: 32, driving: false };
 let timer: ReturnType<typeof setInterval> | null = null;
 let hovering = false;
+let inside = false; // the pointer, whoever moves it, is over the shape
 let last = { x: -1, y: -1 };
 let sent = "";
 let sentAt = 0;
+let inUse: boolean | null = null; // the user's own mouse is at work in the notch; null: the service cannot tell
 
 function bounds() {
   const { x, y, width } = screen.getPrimaryDisplay().bounds;
@@ -36,22 +38,26 @@ function report() {
   const r = screen.dipToScreenRect(win, area());
   const body = { rect: [r.x, r.y, r.x + r.width, r.y + r.height], open: hovering };
   const key = JSON.stringify(body);
-  if (key === sent && Date.now() - sentAt < 2000) return;
+  // While Raven works and the pointer is here, ask often whose pointer it is.
+  if (key === sent && Date.now() - sentAt < (shape.driving && inside ? 80 : 2000)) return;
   sent = key;
   sentAt = Date.now();
-  void serviceRequest("POST", "/overlay/notch", body);
+  void serviceRequest<{ in_use: boolean | null }>("POST", "/overlay/notch", body).then((r) => {
+    inUse = r.ok ? (r.data.in_use ?? null) : null;
+  });
 }
 
 function tick() {
   if (!win || win.isDestroyed()) return;
   const p = screen.getCursorScreenPoint();
   const a = area();
-  const inside = p.x >= a.x && p.x < a.x + a.width && p.y >= a.y && p.y < a.y + a.height;
-  // Raven's own pointer jumps from place to place. While it works, only a pointer that moves within the shape opens it.
+  inside = p.x >= a.x && p.x < a.x + a.width && p.y >= a.y && p.y < a.y + a.height;
+  // While Raven works, the user's own mouse opens the notch: not Raven's pointer passing by, nor one left resting here,
+  // which would keep Raven from everything under the notch. Without an answer, a pointer that moves within the shape does.
   const wasInside = last.x >= a.x && last.x < a.x + a.width && last.y >= a.y && last.y < a.y + a.height;
   const moved = p.x !== last.x || p.y !== last.y;
   last = p;
-  const next = inside && (hovering || !shape.driving || (wasInside && moved));
+  const next = inside && (!shape.driving || (inUse ?? (hovering || (wasInside && moved))));
   if (next !== hovering) {
     hovering = next;
     win.setIgnoreMouseEvents(!hovering);
@@ -88,7 +94,8 @@ export function closeNotch(): void {
   if (!win) return;
   win.destroy();
   win = null;
-  hovering = false;
+  hovering = inside = false;
+  inUse = null;
   sent = "";
   screen.removeListener("display-metrics-changed", place);
   void serviceRequest("POST", "/overlay/notch", { rect: null, open: false });

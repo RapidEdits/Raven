@@ -55,8 +55,12 @@ try {
   New-Item -ItemType Directory -Force -Path $evidence | Out-Null
   $env:RAVEN_SMOKE_SCREENSHOT = Join-Path $evidence ("smoke-" + $env:RAVEN_PROVIDER + ".png")
   $electron = Join-Path $root 'apps\desktop\node_modules\electron\dist\electron.exe'
+  # Windows PowerShell turns any stderr line (a Chromium cache warning) into a fatal error under 'Stop'.
+  # The result line and the exit code below decide.
+  $ErrorActionPreference = 'Continue'
   $out = & $electron (Join-Path $root 'apps\desktop') 2>&1 | Out-String
   $code = $LASTEXITCODE
+  $ErrorActionPreference = 'Stop'
   $line = ($out -split "`n" | Where-Object { $_ -like 'RAVEN_SMOKE_RESULT *' } | Select-Object -Last 1)
   if (-not $line) { Write-Host $out; throw 'no smoke result line from Electron' }
   $result = $line.Substring('RAVEN_SMOKE_RESULT '.Length) | ConvertFrom-Json

@@ -29,6 +29,11 @@ class Decoder:
         return SimpleNamespace(text="Find the schedule")
 
 
+@pytest.fixture(autouse=True)
+def model_on_disk(monkeypatch):
+    monkeypatch.setattr("raven_agent.voice.models.SpeechModels.best", lambda self: ("test", False))
+
+
 def test_listen_captures_before_load_and_delivers_buffered_audio(settings, monkeypatch):
     loaded = threading.Event()
     opened = []
@@ -93,7 +98,7 @@ def test_decoder_failure_closes_mic_and_allows_retry(settings, monkeypatch):
         body = {"chat_id": client.post("/chats", json={}).json()["id"], "mode": "act"}
         client.post("/voice/start", json=body)
         eventually(lambda: not client.get("/voice").json()["listening"])
-        assert "Whisper" in client.get("/voice").json()["error"]
+        assert "speech model" in client.get("/voice").json()["error"]
         monkeypatch.setattr("raven_agent.voice.session._load", lambda path: Decoder())
         assert client.post("/voice/start", json=body).json()["listening"]
 

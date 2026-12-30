@@ -9,18 +9,20 @@ from __future__ import annotations
 
 import atexit
 import ctypes as ct
+import logging
 import sys
 import threading
 from ctypes import wintypes as wt
 
-ACCENT = (255, 159, 28)   # the overlay's orange
-EDGE = (22, 24, 29)       # the overlay's dark note colour
-# The pointer's outline on a 32-unit grid, tip at (2, 2) so the rims fit: a classic arrow, slightly shorter tail.
-ARROW = [(2, 2), (2, 24), (7.5, 19), (11, 27.5), (14.6, 26), (11.2, 17.8), (18.5, 17.8)]
-TIP = 2
+INK, ORANGE = (23, 19, 15), (250, 134, 16)  # D100: near black, with a dot in Raven's orange
+DOT = (25.0, 25.0, 3.8)  # middle and radius, on the same grid as the arrow; its white rim is 1.4 wide
+# A stubby rounded arrowhead without a tail, on a 32-unit grid. The rim is drawn around it, so its tip ends near (2, 2).
+ARROW = [(5.2, 5.2), (25.2, 12.4), (15.6, 15.6), (12.4, 25.2)]
+TIP = 3
 REPLACED = (32512, 32513, 32514, 32515, 32649, 32650)  # normal, text, busy, cross, link, working in background
 SPI_SETCURSORS = 0x57
 
+log = logging.getLogger("raven.cursor")
 _lock = threading.Lock()
 _taken = False
 
@@ -31,18 +33,35 @@ class _IconInfo(ct.Structure):
 
 
 def image(size: int):
-    """The Raven arrow as an RGBA image of ``size`` pixels, drawn 4x larger and scaled down for smooth edges."""
-    from PIL import Image, ImageDraw
-    big = size * 4
+    """The Raven arrow as an RGBA image of ``size`` pixels, drawn 8x larger and scaled down for smooth edges."""
+    from PIL import Image, ImageChops, ImageDraw, ImageFilter
+    big = size * 8
     unit = big / 32
-    canvas = Image.new("RGBA", (big, big), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(canvas)
-    points = [(x * unit, y * unit) for x, y in ARROW]
-    ring = points + points[:2]
-    draw.line(ring, fill=(255, 255, 255, 210), width=round(3.4 * unit), joint="curve")  # light rim: visible on dark apps
-    draw.polygon(points, fill=ACCENT + (255,))
-    draw.line(ring, fill=EDGE + (255,), width=round(1.7 * unit), joint="curve")  # even dark edge: visible on light apps
-    draw.ellipse([4.6 * unit, 12.2 * unit, 6.8 * unit, 14.4 * unit], fill=EDGE + (255,))  # Raven's eye, a quiet mark
+
+    def shape(grow: float, down: float = 0.0):
+        """The arrow as a mask, ``grow`` units fatter all round: a round brush along the outline rounds every corner."""
+        mask = Image.new("L", (big, big), 0)
+        draw = ImageDraw.Draw(mask)
+        points = [(x * unit, (y + down) * unit) for x, y in ARROW]
+        draw.polygon(points, fill=255)
+        draw.line([*points, points[0]], fill=255, width=round(2 * grow * unit))
+        for x, y in points:
+            draw.ellipse([x - grow * unit, y - grow * unit, x + grow * unit, y + grow * unit], fill=255)
+        return mask
+
+    def dot(grow: float, down: float = 0.0):
+        x, y, radius = DOT[0] * unit, (DOT[1] + down) * unit, (DOT[2] + grow) * unit
+        mask = Image.new("L", (big, big), 0)
+        ImageDraw.Draw(mask).ellipse([x - radius, y - radius, x + radius, y + radius], fill=255)
+        return mask
+
+    canvas = Image.new("RGBA", (big, big), (40, 22, 4, 0))
+    shadow = ImageChops.lighter(shape(2.6, down=1.0), dot(1.0, down=1.0)).filter(ImageFilter.GaussianBlur(1.1 * unit)).point(lambda a: a * 95 // 255)
+    canvas.putalpha(shadow)  # lifts the white rim off white pages
+    white, clear = (Image.new("RGBA", canvas.size, (255, 255, 255, a)) for a in (255, 0))
+    for rim, colour, mask in ((shape(3.0), INK, shape(1.5)), (dot(1.4), ORANGE, dot(0))):
+        canvas.alpha_composite(Image.composite(white, clear, rim))
+        canvas.paste(Image.new("RGB", canvas.size, colour), mask=mask)
     return canvas.resize((size, size), Image.LANCZOS)
 
 
@@ -76,6 +95,7 @@ def _cursor(user, gdi, size: int):
     hotspot = round(TIP * size / 32)
     user.CreateIconIndirect.restype = wt.HICON
     handle = user.CreateIconIndirect(ct.byref(_IconInfo(False, hotspot, hotspot, mask, color)))
+    gdi.DeleteObject.argtypes = [ct.c_void_p]  # handles often do not fit the plain int ctypes assumes
     gdi.DeleteObject(mask)
     gdi.DeleteObject(color)
     return handle
@@ -99,8 +119,10 @@ def take() -> bool:
         try:
             source = _cursor(user, gdi, _size(user))
         except Exception:
+            log.exception("Raven's pointer could not be made; the user's own stays on")
             return False
         if not source:
+            log.warning("Windows did not make Raven's pointer; the user's own stays on")
             return False
         _taken = True
         for shape in REPLACED:

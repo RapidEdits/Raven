@@ -13,32 +13,21 @@ from .test_agent_loop import ScriptedProvider
 
 def rules():
     events = []
-    return Rules(lambda: events.append("pause"), lambda: events.append("stop")), events
+    return Rules(lambda: events.append("stop")), events
 
 
-def test_only_the_users_own_input_takes_over():
+def test_only_the_users_own_double_escape_takes_control():
     r, events = rules()
-    r.mouse(100, 100, False)
-    r.mouse(110, 105, False)  # a bump, not a takeover
-    r.mouse(900, 900, True)  # Raven's injected input
-    r.key(0x41, True, 1.0)
-    assert events == []
-    r.mouse(160, 100, False)
-    r.mouse(400, 400, False)
-    assert events == ["pause"]  # once
-
-
-def test_escape_twice_stops_and_a_single_key_pauses():
-    r, events = rules()
-    r.key(0x1B, False, 10.0)
-    r.key(0x1B, False, 10.4)
-    assert events == ["pause", "stop"]
-    r, events = rules()
-    r.key(0x1B, False, 10.0)
-    r.key(0x41, False, 10.1)
-    r.key(0x1B, False, 10.2)  # Esc, other key, Esc is not a double Escape
+    for x in range(0, 1900, 100):
+        r.mouse(x, 500, False)
+    for vk in (0x41, 0x0D, 0x1B, 0x41, 0x1B):  # typing, and Escape, other key, Escape
+        r.key(vk, False, 10.0)
     r.key(0x1B, False, 11.0)  # too slow
-    assert events == ["pause"]
+    r.key(0x1B, True, 11.1)  # Raven's own Escape
+    assert events == []
+    r.key(0x1B, False, 11.4)
+    r.key(0x1B, False, 11.5)
+    assert events == ["stop"]  # once
 
 
 def test_show_validates_and_circles_the_observed_control(monkeypatch):
@@ -70,6 +59,38 @@ def test_control_rows_carry_flags_only_when_they_apply():
     assert _row("d2", {"role": "window", "label": "", "clickable": False, "focused": False}) == "d2 window (not clickable)"
     assert _row("d3", {"role": "button", "label": "send", "clickable": False, "focused": True, "needs_user": True}) \
         == "d3 button: send (focused) (needs_user)"
+    assert _row("label:ok", {"role": "button", "label": "ok", "clickable": True, "focused": True}) == "label:ok (button) (focused)"
+
+
+def test_a_control_goes_by_its_name_when_only_one_has_it():
+    from raven_agent.desktop import DesktopError, _names
+    _, five = _control(1, "five")
+    _, buy = _control(2, "buy")
+    label = {**five, "role": "edit", "clickable": False}
+    assert _names({"d1": five, "d2": label, "d3": buy, "d4": dict(buy), "d5": {**five, "label": "send", "needs_user": True}}) \
+        == {"d1": "label:five", "d2": "d2", "d3": "d3", "d4": "d4", "d5": "d5"}
+    session = object.__new__(DesktopSession)
+    session.public = {"d1": five, "d3": buy, "d4": dict(buy), "d6": {**five, "label": "size (small)"}}
+    session.controls = dict.fromkeys(session.public)
+    for ref in ("label:five", "label:Five (button) (focused)", "button:five", "d1", "d1 button: five"):
+        assert session._resolve(ref) == "d1"
+    assert session._resolve("label:size (small) (button)") == "d6"
+    with pytest.raises(DesktopError, match="More than one"):
+        session._resolve("label:buy")
+
+
+def test_a_name_that_stops_being_unique_is_replaced_by_the_id():
+    from raven_agent.desktop import Window
+    session = object.__new__(DesktopSession)
+    session.generation, session.identities, session.identity_window, session.public = 0, {}, None, {}
+    window = Window(1, 2, "Notepad")
+    session._foreground = lambda: window
+    rows = [_control(i, n) for i, n in enumerate(["file", "edit", "view", "help", "save", "open"], 1)]
+    screens = [rows, [*rows, _control(7, "file")]]
+    session._read_ui = lambda: {"app": "Notepad", "editable_focused": False, "items": screens.pop(0)}
+    session._look(changes=True)
+    diff = session._look(changes=True)["desktop_changes"]
+    assert diff["changed"] == ["d1_1 button: file"] and diff["added"] == ["d2_7 button: file"]
 
 
 def test_after_an_action_only_changes_are_sent_with_stable_ids():
@@ -86,12 +107,12 @@ def test_after_an_action_only_changes_are_sent_with_stable_ids():
     ]
     session._read_ui = lambda: {"app": "Notepad", "editable_focused": False, "items": screens.pop(0)}
     full = session._look(changes=True)["desktop_observation"]  # nothing to compare with yet
-    assert full["controls"][0] == "d1_1 button: file (focused)"  # one line per control, not a JSON object
-    ids = {row.split(": ")[1].split(" ")[0]: row.split(" ")[0] for row in full["controls"]}
+    assert full["controls"][0] == "label:file (button) (focused)"  # one line per control, not a JSON object
+    ids = {public["label"]: ref for ref, public in session.public.items()}
     diff = session._look(changes=True)["desktop_changes"]
-    assert diff["added"] == [f"{session.identities[(7,)]} button: ok"]
-    assert diff["changed"] == [f"{ids['file']} button: file", f"{ids['edit']} button: edit (focused)"]
-    assert diff["removed"] == [ids["help"]] and diff["unchanged"] == 3
+    assert diff["added"] == ["label:ok (button)"]
+    assert diff["changed"] == ["label:file (button)", "label:edit (button) (focused)"]
+    assert diff["removed"] == ["label:help"] and diff["unchanged"] == 3
     assert session.controls[ids["view"]][1] == 50  # same ID, new position: clicks use the current rectangle
     session._read_ui = lambda: {"app": "Notepad", "editable_focused": False,
                                 "items": [_control(i, "new") for i in range(20, 26)]}
@@ -159,7 +180,7 @@ def test_plan_runs_steps_in_order_and_reports_one_change_summary():
     assert [n for n, _ in ran] == ["desktop_click", "desktop_type", "desktop_key"]
     assert ran[1] == ("desktop_type", {"text": "hello"})
     assert out["status"] == "succeeded" and [s["status"] for s in out["steps"]] == ["succeeded"] * 3
-    assert out["desktop_changes"]["changed"] == ["d0 button: 0 (focused)"]  # against the screen before the plan
+    assert out["desktop_changes"]["changed"] == ["label:0 (button) (focused)"]  # against the screen before the plan
 
 
 def test_a_plan_can_start_by_focusing_an_app_by_name():
@@ -242,7 +263,10 @@ def test_menu_items_are_chosen_with_the_accessibility_invoke_action(monkeypatch)
         return {"invoked": True} if invoke else {"items": [(item, {})]}
     session._read_ui = read_ui
     session._click_at = lambda x, y: pytest.fail("menu items must not get a synthetic click")
+    session._check_input, went = lambda: None, []
+    session._glide = lambda x, y: went.append((x, y))
     session._click("label:undo")
+    assert went == [(60, 30)]  # the user sees the pointer go there
     assert calls == [None, (10, 20, 110, 40)]
     session._read_ui = lambda invoke=None: {} if invoke else {"items": [(item, {})]}
     with pytest.raises(DesktopError, match="closed"):
@@ -308,19 +332,19 @@ def test_settle_waits_for_the_app_to_go_quiet():
     assert 0.45 <= time.monotonic() - start < 1.1  # waited for the dialog to finish opening
 
 
-def test_user_takeover_pauses_a_running_desktop_task(tmp_path, monkeypatch):
+def test_double_escape_stops_a_running_desktop_task(tmp_path, monkeypatch):
     stopped = []
 
     class Watched:
         def __init__(self, model):
             pass
 
-        def watch(self, on_pause, on_stop):
-            self.on_pause = on_pause
+        def watch(self, on_stop):
+            self.on_stop = on_stop
             return lambda: stopped.append(True)
 
         def execute(self, name, args):
-            self.on_pause()  # the user grabs the mouse while this action runs
+            self.on_stop()  # the user presses Escape twice while this action runs
             return {"status": "succeeded"}
 
     monkeypatch.setattr("raven_agent.tasks.DesktopSession", Watched)
@@ -329,7 +353,7 @@ def test_user_takeover_pauses_a_running_desktop_task(tmp_path, monkeypatch):
         chat = client.post("/chats", json={}).json()["id"]
         result = client.post(f"/chats/{chat}/messages", json={"text": "Open Notepad.", "mode": "desktop"})
         task = client.get(f"/tasks/{result.json()['task_id']}").json()
-    assert task["status"] == "paused" and task["status_reason"].startswith("you took control")
+    assert task["status"] == "cancelled" and task["status_reason"].startswith("stopped with Escape")
     assert stopped == [True]
 
 
@@ -432,17 +456,30 @@ def test_check_text_matches_whole_words_and_numbers_only():
     assert _whole("Saved").search("File saved") and not _whole("save").search("File saved")
 
 
-def test_takeover_cursor_is_an_opaque_arrow_with_its_tip_at_the_hotspot():
+def test_takeover_cursor_is_an_ink_arrow_with_an_orange_dot_and_its_tip_at_the_hotspot():
     from raven_agent import cursor
     img = cursor.image(32)
     assert img.size == (32, 32) and img.mode == "RGBA"
-    assert img.getpixel((31, 31))[3] == 0  # outside the arrow stays transparent
-    r, g, b, a = img.getpixel((8, 12))  # inside the body: Raven's orange
+    assert img.getpixel((31, 0))[3] == 0  # outside the arrow stays transparent
+    assert max(img.getpixel((10, 11))[:3]) < 40 and img.getpixel((10, 11))[3] == 255  # the body is near black
+    r, g, b, a = img.getpixel((25, 25))  # the dot: Raven's orange
     assert a == 255 and r > 200 and 120 < g < 190 and b < 90
     assert img.getpixel((cursor.TIP, cursor.TIP))[3] > 0  # the hotspot is on the drawn tip
 
 
-def test_watch_hands_the_pointer_back_before_pausing_or_stopping(monkeypatch):
+def test_the_pointer_is_made_every_time_whatever_handles_windows_gives_out(monkeypatch):
+    import ctypes as ct
+    from raven_agent import cursor
+    user, gdi, drawn = ct.WinDLL("user32"), ct.WinDLL("gdi32"), cursor.image(32)
+    monkeypatch.setattr(cursor, "image", lambda size: drawn)
+    user.DestroyIcon.argtypes = [ct.c_void_p]
+    for _ in range(300):  # about one handle in ten used to be too large for the clean-up, and no pointer was shown
+        handle = cursor._cursor(user, gdi, 32)
+        assert handle
+        user.DestroyIcon(handle)
+
+
+def test_watch_hands_the_pointer_back_before_stopping(monkeypatch):
     from raven_agent import desktop
     log = []
     monkeypatch.setattr(desktop.cursor, "take", lambda: log.append("take"))
@@ -450,15 +487,15 @@ def test_watch_hands_the_pointer_back_before_pausing_or_stopping(monkeypatch):
     monkeypatch.setattr(desktop.overlay, "driving", lambda on: log.append(f"halo {on}"))
     hooks = {}
 
-    def fake_watch(on_pause, on_stop):
-        hooks.update(pause=on_pause, stop=on_stop)
+    def fake_watch(on_stop):
+        hooks.update(stop=on_stop)
         return lambda: log.append("unhook")
     monkeypatch.setattr(desktop.takeover, "watch", fake_watch)
     session = object.__new__(DesktopSession)
-    unwatch = session.watch(lambda: log.append("paused"), lambda: log.append("stopped"))
+    unwatch = session.watch(lambda: log.append("stopped"))
     assert log == ["take", "halo True"]
-    hooks["pause"]()
-    assert log[2:] == ["release", "halo False", "paused"]  # the user's pointer is back before the task pauses
+    hooks["stop"]()
+    assert log[2:] == ["release", "halo False", "stopped"]  # the user's pointer is back before the task stops
     unwatch()
     assert log[5:] == ["release", "halo False", "unhook"]
 
@@ -490,6 +527,24 @@ def test_launch_names_close_matches_when_nothing_fits():
     from raven_agent.desktop import DesktopError, match_app
     with pytest.raises(DesktopError, match="No installed app.*Close matches: Notepad"):
         match_app("notepad 3", APPS_FIXTURE)
+
+
+def test_the_app_list_is_read_once_and_again_when_a_name_is_missing(monkeypatch):
+    from raven_agent import desktop
+    asked = []
+    newer = [*APPS_FIXTURE, {"Name": "Fresh App", "AppID": "fresh"}]
+    monkeypatch.setattr(desktop, "_apps", [])
+    monkeypatch.setattr(desktop, "_apps_at", float("-inf"))
+    monkeypatch.setattr(desktop, "start_apps", lambda: asked.append(1) or (APPS_FIXTURE if len(asked) == 1 else newer))
+    assert desktop.installed_apps() == desktop.installed_apps() == APPS_FIXTURE and len(asked) == 1
+    session = object.__new__(DesktopSession)
+    session._allows = lambda app, exe: False  # stop before anything is started
+    with pytest.raises(desktop.DesktopError, match="may not use Word"):
+        session._launch("word")
+    assert len(asked) == 1
+    with pytest.raises(desktop.DesktopError, match="may not use Fresh App"):
+        session._launch("fresh app")
+    assert len(asked) == 2
 
 
 def test_focus_on_an_app_name_that_is_not_open_launches_it():

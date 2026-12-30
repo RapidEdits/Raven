@@ -173,6 +173,8 @@ function Notch() {
     if (!c.ok) return c;
     const r = await window.raven.voice("start", c.data.id, desktop ? "desktop" : "act");
     if (r.ok) { setVoice(r.data); setPending(null); setPinned(false); }
+    else if (r.error.code === "voice_model_missing")
+      return { ok: false, error: { message: "Talk needs a speech model. Get it in Raven's Settings." } };
     return r;
   });
 

@@ -8,11 +8,12 @@ import logging
 import subprocess
 import time
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Annotated, Any, Literal
 
+import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -22,17 +23,20 @@ from . import __version__
 from . import attachments, cursor, motion_import, takeover, video_edit
 from .auth import load_or_create_token, token_matches
 from .bridge import BrowserBridge
-from .voice.session import VoiceSession
+from .voice.session import NoSpeechModel, VoiceSession
 from .voice.cleanup import clean, clean_with_model
 from .tasks import NotResumable, TaskBusy, TaskRunner, checkpoint_contract
 from .documents.model import Document, preview
 from .documents.store import DocumentStore
 from .motion_graphics import MotionError
-from .config import Settings, clear_openai, load_openai_api_key, load_openai_model, save_openai
+from .config import (Settings, clear_openai, clear_openrouter, load_gemini_api_key, load_openai_api_key, load_openai_model, load_openrouter_api_key,
+                     save_openai, save_openrouter)
+from .providers import openrouter
 from .contracts import ArtifactRef, ChatDetail, ChatReply, ChatRequest, ChatSummary, CreateChat, Usage
 from .db import connect, migrate
-from .providers import build_provider
+from .providers import build_provider, free_vision
 from .providers.base import Message, ModelProvider, ProviderError, ProviderRequest
+from .steps import describe, seconds
 from .store import NotFound, Store
 
 log = logging.getLogger("raven.agent")
@@ -43,6 +47,7 @@ class Preferences(BaseModel):
     shortcut: Literal["Control+Alt+R", "Control+Shift+Space", "Alt+Space", "off"] = "Control+Alt+R"
     instructions: str = Field(default="", max_length=1200)
     vision: bool = True
+    live: bool = True  # D091, D095: one open connection per PC task; needs vision and a Gemini key
     notch: bool = True
 
 
@@ -62,6 +67,10 @@ class NotchBody(BaseModel):
     open: bool = False
 
 
+class PlaceBody(BaseModel):
+    position: int = Field(ge=1, le=100)
+
+
 class SteeringBody(BaseModel):
     text: str = Field(min_length=1, max_length=8000)
 
@@ -72,6 +81,10 @@ class ApprovalBody(BaseModel):
 
 class FootageBody(BaseModel):
     path: str = Field(min_length=1, max_length=2048)
+
+
+class ModelChoice(BaseModel):
+    provider: Literal["openai", "gemini"]
 
 
 class OpenAIKey(BaseModel):
@@ -99,11 +112,19 @@ def create_app(settings: Settings, *, provider: ModelProvider | None = None) -> 
         log.info("applied migrations: %s", ", ".join(applied))
     store = Store(conn)
     token = load_or_create_token(settings.data_dir)
+    if provider is None and (choice := store.model_choice()):
+        settings = replace(settings, provider=choice, only=True)
+
+    def _build() -> tuple[ModelProvider, ModelProvider]:
+        """The general provider, and the PC one: with a free model that sees the screen it leads PC tasks (D097)."""
+        general = build_provider(settings)
+        return (general, build_provider(settings, pc=True)) if free_vision(settings) else (general, general)
 
     provider_error: ProviderError | None = None
+    pc_provider: ModelProvider | None = None
     if provider is None:
         try:
-            provider = build_provider(settings)
+            provider, pc_provider = _build()
         except ProviderError as exc:
             # Start anyway so the UI can show the configuration problem; requests fail with this error.
             provider_error = exc
@@ -113,11 +134,15 @@ def create_app(settings: Settings, *, provider: ModelProvider | None = None) -> 
     async def lifespan(_app: FastAPI):
         if settings.desktop_control:
             cursor.release(force=True)  # a crash mid-task may have left Raven's pointer on: give the user theirs back
+            from .desktop import warm_apps
+
+            warm_apps()
         voice.warm()
         yield
         cursor.release()
         # Graceful shutdown: running tasks pause at their next safe point and stay resumable.
         await voice.stop()
+        await asyncio.to_thread(voice.models.cancel)  # an unfinished download goes on where it was next time
         await _app.state.runner.shutdown()
 
     app = FastAPI(title="Raven agent service", version=__version__, docs_url=None, redoc_url=None, openapi_url=None,
@@ -128,7 +153,7 @@ def create_app(settings: Settings, *, provider: ModelProvider | None = None) -> 
     app.state.bridge = bridge
     docs = DocumentStore(store, settings.data_dir)
     app.state.docs = docs
-    runner = TaskRunner(settings, store, docs, bridge, lambda: provider)
+    runner = TaskRunner(settings, store, docs, bridge, lambda: provider, pc_provider_fn=lambda: pc_provider)
     app.state.runner = runner
     for item in runner.recover():  # tasks a previous process left running: reconcile, make resumable
         log.warning("recovered task %s (needs user: %s)", item["task_id"], item["needs_user"])
@@ -167,6 +192,7 @@ def create_app(settings: Settings, *, provider: ModelProvider | None = None) -> 
             "ready": provider is not None,
             "preferences": Preferences(**store.preferences()).model_dump(),
             "screen_vision": settings.screen_vision,
+            "live_ready": settings.screen_vision and settings.provider != "openai" and bool(load_gemini_api_key()),
             "desktop_control": settings.desktop_control and provider is not None and not provider.simulated,
             "problem": provider_error.message if provider_error else None,
             # Gemini only: configured primary model and request counters (network, deduped, retries,
@@ -174,8 +200,15 @@ def create_app(settings: Settings, *, provider: ModelProvider | None = None) -> 
             "primary_model": getattr(provider, "primary_model", None),
             "request_stats": dict(getattr(provider, "stats", None) or {}),
             "browser": bridge.info(),
+            # D102: the models the user can switch between in Settings, and the one they picked.
+            "model_choice": settings.provider if settings.only or settings.provider == "openai" else None,
+            "models": [{"provider": "openai", "model": settings.openai_model, "ready": bool(load_openai_api_key())},
+                       {"provider": "gemini", "model": settings.gemini_model,
+                        "ready": bool(settings.gemini_model and load_gemini_api_key())}],
             # D078: whether the user saved an OpenAI key, and the model it unlocked. Never the key itself.
-            "openai": {"configured": bool(load_openai_api_key()), "model": load_openai_model()},
+            "openai": {"configured": bool(load_openai_api_key()), "model": settings.openai_model if settings.provider == "openai" else load_openai_model()},
+            "openrouter": {"configured": bool(load_openrouter_api_key())},  # D089
+            "free_vision": free_vision(settings),  # D097: free OpenRouter models that see the screen drive PC tasks
         }
 
     @app.post("/settings/agent", dependencies=auth)
@@ -206,10 +239,14 @@ def create_app(settings: Settings, *, provider: ModelProvider | None = None) -> 
         return {**runner.overview(), "agents": store.agents(),
                 "front_fills_screen": takeover.front_fills_screen() if settings.desktop_control else False}
 
+    @app.get("/work/finished", dependencies=auth)
+    def finished_work() -> list[dict]:
+        return runner.finished()
+
     @app.post("/overlay/notch", dependencies=auth)
     async def report_notch(body: NotchBody) -> dict:
         takeover.notch.report(body.rect, body.open)
-        return {"ok": True}
+        return {"ok": True, "in_use": takeover.notch.in_use()}
 
     @app.get("/apps", dependencies=auth)
     def installed_apps() -> list[str]:
@@ -268,16 +305,29 @@ def create_app(settings: Settings, *, provider: ModelProvider | None = None) -> 
         return {"ended": True}
 
     def _rebuild() -> None:
-        nonlocal provider, provider_error
+        nonlocal provider, provider_error, pc_provider
         try:
-            provider, provider_error = build_provider(settings), None
+            provider, pc_provider = _build()
+            provider_error = None
         except ProviderError as exc:
-            provider, provider_error = None, exc
+            provider, provider_error, pc_provider = None, exc, None
+
+    @app.post("/settings/model", dependencies=auth)
+    async def choose_model(body: ModelChoice) -> dict:
+        """D102: switch models without a restart. A running task keeps the model it started with."""
+        nonlocal settings
+        ready = load_openai_api_key() if body.provider == "openai" else settings.gemini_model and load_gemini_api_key()
+        if not ready:
+            raise ApiError(400, "model_not_ready", "That model has no key or model name set up yet.")
+        settings = replace(settings, provider=body.provider, only=True)
+        app.state.settings = runner.settings = settings
+        store.save_model_choice(body.provider)
+        _rebuild()
+        return {"provider": provider.name if provider else None, "model": provider.model if provider else None,
+                "problem": provider_error.message if provider_error else None}
 
     @app.post("/settings/openai-key", dependencies=auth)
     async def set_openai_key(body: OpenAIKey) -> dict:
-        import httpx
-
         key = body.key.strip()
         if any(c.isspace() for c in key) or not key.startswith("sk-"):
             raise ApiError(400, "openai_key_invalid", "That does not look like an OpenAI API key (it starts with sk-).")
@@ -294,7 +344,7 @@ def create_app(settings: Settings, *, provider: ModelProvider | None = None) -> 
                            retryable=True)
         ids = sorted(m.get("id", "") for m in reply.json().get("data", []))
         wanted = settings.openai_model
-        model = wanted if wanted in ids else next((i for i in ids if "luna" in i.lower()), None)
+        model = wanted if wanted in ids else None
         if model is None:
             similar = [i for i in ids if i.startswith("gpt-6")][:6] or ids[:6]
             raise ApiError(400, "openai_model_unavailable", f"This key cannot use {wanted}. It can use: "
@@ -309,6 +359,49 @@ def create_app(settings: Settings, *, provider: ModelProvider | None = None) -> 
         clear_openai()
         _rebuild()
         return {"provider": provider.name if provider else None}
+
+    async def _openrouter(path: str, key: str | None = None) -> httpx.Response:
+        try:
+            async with httpx.AsyncClient(timeout=20) as client:
+                return await client.get(openrouter.BASE_URL + path, headers={"Authorization": f"Bearer {key}"} if key else {})
+        except httpx.HTTPError as exc:
+            raise ApiError(502, "openrouter_unreachable", f"Raven could not reach OpenRouter ({type(exc).__name__}).",
+                           retryable=True) from exc
+
+    @app.get("/settings/openrouter", dependencies=auth)
+    async def openrouter_info() -> dict:
+        """The free models Raven uses, whether OpenRouter still offers them, and today's shared allowance."""
+        key = load_openrouter_api_key()
+        if not key:
+            return {"configured": False, "models": [], "today": None}
+        listed, mine = await asyncio.gather(_openrouter("/models"), _openrouter("/key", key))
+        offered = {m.get("id") for m in listed.json().get("data", [])} if listed.status_code == 200 else None
+        today = (mine.json().get("data") or {}).get("free_model_daily_requests") if mine.status_code == 200 else None
+        return {"configured": True, "rejected": mine.status_code in (401, 403),
+                "today": {k: today.get(k) for k in ("used", "limit", "remaining")} if today else None,
+                "models": [{"id": m.id, "name": m.name, "sees": m.sees, "data": m.data,
+                            "offered": offered is None or m.id in offered} for m in openrouter.chosen(settings.openrouter_models)]}
+
+    @app.post("/settings/openrouter-key", dependencies=auth)
+    async def set_openrouter_key(body: OpenAIKey) -> dict:
+        key = body.key.strip()
+        if any(c.isspace() for c in key) or not key.startswith("sk-or-"):
+            raise ApiError(400, "openrouter_key_invalid", "That does not look like an OpenRouter API key (it starts with sk-or-).")
+        reply = await _openrouter("/key", key)
+        if reply.status_code in (401, 403):
+            raise ApiError(400, "openrouter_key_rejected", "OpenRouter did not accept this key.")
+        if reply.status_code != 200:
+            raise ApiError(502, "openrouter_unreachable", f"OpenRouter answered {reply.status_code} while checking the key.",
+                           retryable=True)
+        save_openrouter(key)
+        _rebuild()
+        return {"configured": True, "problem": provider_error.message if provider_error else None}
+
+    @app.post("/settings/openrouter-key/remove", dependencies=auth)
+    async def remove_openrouter_key() -> dict:
+        clear_openrouter()
+        _rebuild()
+        return {"configured": False}
 
     @app.websocket("/browser/connect")
     async def browser_connect(ws: WebSocket) -> None:
@@ -518,7 +611,10 @@ def create_app(settings: Settings, *, provider: ModelProvider | None = None) -> 
             store.get_chat(chat_id)
         except NotFound:
             raise ApiError(404, "chat_not_found", "No such chat.")
-        await voice.start(chat_id, mode)
+        try:
+            await voice.start(chat_id, mode)
+        except NoSpeechModel:
+            raise ApiError(409, "voice_model_missing", "To talk, Raven first needs a speech model. It is downloaded once.")
         if voice.error:
             raise ApiError(503, "microphone_unavailable", voice.error, retryable=True)
         return voice.status()
@@ -527,6 +623,22 @@ def create_app(settings: Settings, *, provider: ModelProvider | None = None) -> 
     async def voice_stop_route() -> dict:
         await voice.stop()
         return voice.status()
+
+    @app.get("/voice/model", dependencies=auth)
+    async def voice_model() -> dict:
+        """D094: the speech model in use, a better one for this PC if there is one, and a running download."""
+        return await asyncio.to_thread(voice.models.status)
+
+    @app.post("/voice/model/download", dependencies=auth)
+    async def voice_model_download() -> dict:
+        await asyncio.to_thread(voice.models.status)  # asks Windows about the graphics card once, off the event loop
+        voice.download()
+        return voice.models.status()
+
+    @app.post("/voice/model/cancel", dependencies=auth)
+    async def voice_model_cancel() -> dict:
+        await asyncio.to_thread(voice.models.cancel)
+        return voice.models.status()
 
     @app.get("/voice", dependencies=auth)
     async def voice_get() -> dict:
@@ -540,6 +652,19 @@ def create_app(settings: Settings, *, provider: ModelProvider | None = None) -> 
             raise ApiError(404, "task_not_found", "No such task.")
         return {**task, "resumable": task["status"] in ("paused", "waiting_for_user"),
                 "checkpoints": [{k: v for k, v in c.items() if k != "has_state"} for c in store.checkpoints(task_id)]}
+
+    @app.get("/tasks/{task_id}/steps", dependencies=auth)
+    def task_steps(task_id: str) -> dict:
+        """What the task did, in plain words, for its details on the Agents screen."""
+        try:
+            task = store.get_task(task_id)
+        except NotFound:
+            raise ApiError(404, "task_not_found", "No such task.")
+        agent = store.chat_agent(task["chat_id"])
+        return {"id": task_id, "chat_id": task["chat_id"], "goal": task["goal"], "status": task["status"],
+                "reason": task["status_reason"], "agent_name": agent and agent["name"],
+                "seconds": seconds(task["created_at"], task["updated_at"]),
+                "steps": describe(store.checkpoints(task_id), task["events"])}
 
     @app.get("/tasks/{task_id}/checkpoint", dependencies=auth)
     async def get_checkpoint(task_id: str) -> dict:
@@ -621,6 +746,12 @@ def create_app(settings: Settings, *, provider: ModelProvider | None = None) -> 
     @app.post("/tasks/{task_id}/first", dependencies=auth)
     async def run_first(task_id: str) -> dict:
         if not runner.browser_lease.first(task_id):
+            raise ApiError(409, "task_not_queued", "This task is no longer waiting for the PC.")
+        return {"task_id": task_id}
+
+    @app.post("/tasks/{task_id}/place", dependencies=auth)
+    async def place_task(task_id: str, body: PlaceBody) -> dict:
+        if not runner.browser_lease.place(task_id, body.position):
             raise ApiError(409, "task_not_queued", "This task is no longer waiting for the PC.")
         return {"task_id": task_id}
 

@@ -133,6 +133,8 @@ class Transcript:
 class Transcriber:
     """Wraps a faster-whisper model (or a test double with the same transcribe signature)."""
 
+    partials = True  # quick enough to also transcribe while the user is still speaking
+
     def __init__(self, model: Any, mode: HintMode = "prompt", beam_size: int = 1, vad_filter: bool = True) -> None:
         self.model = model
         self.mode = mode
@@ -144,6 +146,11 @@ class Transcriber:
         from faster_whisper import WhisperModel
 
         return cls(WhisperModel(str(model_dir), device="cpu", compute_type="int8"), mode=mode, **kw)
+
+    def warm(self) -> None:
+        """Run once on silence, so the first real sentence does not pay for the start."""
+        segments, _ = self.model.transcribe(np.zeros(SAMPLE_RATE, dtype=np.float32), language="en", beam_size=1)
+        list(segments)
 
     def _hint_args(self, hints: Sequence[str]) -> dict[str, str]:
         if self.mode == "prompt":

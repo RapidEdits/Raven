@@ -27,15 +27,59 @@ def _blocks(*parts):
 
 def test_segmenter_cuts_one_utterance_with_partials_while_speaking():
     seg = Segmenter()
-    events = [(kind, audio) for block in _blocks((0.6, 0), (1.6, 0.1), (1.0, 0)) for kind, audio in seg.feed(block)]
+    events = [(kind, audio) for block in _blocks((0.6, 0), (1.6, 0.1), (1.6, 0)) for kind, audio in seg.feed(block)]
     kinds = [k for k, _ in events]
     assert kinds[0] == "start" and kinds[-1] == "final" and kinds.count("final") == 1
     assert 1 <= kinds.count("partial") <= 3  # every 0.6 s once 0.5 s is voiced
     final = events[-1][1]
-    assert 2.2 <= len(final) / RATE <= 2.8  # preroll + speech + the closing pause
+    assert 2.8 <= len(final) / RATE <= 3.4  # preroll + speech + the closing pause
     seg = Segmenter()
-    assert [k for b in _blocks((0.5, 0), (0.15, 0.1), (1.0, 0)) for k, a in seg.feed(b) if k == "final"] == ["final"]
+    assert [k for b in _blocks((0.5, 0), (0.15, 0.1), (1.6, 0)) for k, a in seg.feed(b) if k == "final"] == ["final"]
     assert seg.audio == []  # a click is cut off and dropped (final carries no audio)
+
+
+def test_a_breath_inside_a_request_does_not_cut_it():
+    seg = Segmenter()
+    events = [e for b in _blocks((0.5, 0), (1.0, 0.1), (0.9, 0), (0.8, 0.1), (1.6, 0)) for e in seg.feed(b)]
+    kinds = [k for k, _ in events]
+    assert kinds.count("start") == kinds.count("final") == 1 and kinds.count("pause") == 2
+    assert kinds[-2:] == ["pause", "final"]  # silence is not transcribed again and again
+
+
+def test_stop_acts_at_the_pause_and_a_finished_phrase_starts_there():
+    runner = FakeRunner()
+    voice = VoiceDriver(runner, "c1")
+    voice.on_pause("Open Notepad now.")
+    assert runner.calls[0] == ("start", "Open Notepad now." + STILL_SPEAKING)
+    voice.on_final("Open Notepad now.")
+    voice.speech_started()
+    voice.on_pause("Stop.")
+    assert runner.calls[-1] == ("cancel", "stopped by voice")
+    runner.active.clear()
+    voice.on_final("Stop.")
+    assert runner.calls[-1] == ("cancel", "stopped by voice")  # and nothing new starts
+
+
+def test_words_heard_at_the_pause_are_not_transcribed_twice():
+    from raven_agent.voice.live import Listener
+
+    heard, finals = [], []
+
+    class Ears:
+        def transcribe_samples(self, audio, hints):
+            heard.append(len(audio))
+            return type("T", (), {"text": f"words {len(heard)}"})
+
+    driver = type("D", (), {"speech_started": lambda s: None, "on_partial": lambda s, t: None, "on_pause": lambda s, t: None,
+                            "on_final": lambda s, t: finals.append(t)})()
+    ears = Listener(Ears(), driver, lambda callback: callback())
+    for block in _blocks((0.3, 0), (0.4, 0.1), (1.6, 0)):
+        ears.feed(block)
+    end = time.monotonic() + 3
+    while not finals and time.monotonic() < end:
+        time.sleep(0.01)
+    ears.stop()
+    assert finals == ["words 1"] and len(heard) == 1
 
 
 class FakeRunner:

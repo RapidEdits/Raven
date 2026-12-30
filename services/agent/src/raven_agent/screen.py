@@ -55,12 +55,23 @@ def private_mask(windows: list[tuple[Rect, bool, bool]], bounds: Rect) -> Image.
     return mask if mask.getbbox() else None
 
 
+RESTING = 0.5  # percent of the picture: a blinking caret or a small animation is not a page still loading
+
+
 def differs(before: Image.Image | None, after: Image.Image | None) -> bool:
     """Did anything visible change? Unknown counts as changed, so Raven never claims "nothing happened" on a guess."""
     if before is None or after is None or before.size != after.size:
         return True
     changed = ImageChops.difference(before, after).point(lambda v: 255 if v > 24 else 0)
     return changed.histogram()[255] >= 6
+
+
+def moved(before: Image.Image | None, after: Image.Image | None) -> float:
+    """The share of the picture that changed, in percent; 100 when that cannot be told."""
+    if before is None or after is None or before.size != after.size:
+        return 100.0
+    changed = ImageChops.difference(before, after).point(lambda v: 255 if v > 24 else 0)
+    return changed.histogram()[255] * 100 / (before.size[0] * before.size[1])
 
 
 class ScreenFeed:
@@ -247,12 +258,32 @@ class ScreenFeed:
             while time.monotonic() < deadline:
                 time.sleep(0.2)
                 newer = self.sample(bounds())
-                if not differs(now, newer):
+                if moved(now, newer) < RESTING:
                     break
                 now = newer
         except Exception:  # the window closed or lost focus: that is a change
             return True
         return True
+
+    def settle_page(self, bounds: Callable[[], Rect], before: Image.Image | None, *, limit: float = 3.5) -> bool:
+        """Wait for a page just opened to replace the old picture and then hold still (D096). Before that only the tab
+        and the address change, for up to two seconds; between its parts a page rests for up to about a second."""
+        start = quiet = time.monotonic()
+        shown = False
+        try:
+            now = self.sample(bounds())  # the address suggestions have closed: that is not the page yet
+            changed = moved(before, now) >= RESTING
+            while (at := time.monotonic()) - start < limit and at - quiet < (1.2 if shown else 2.2):
+                time.sleep(0.1)
+                newer = self.sample(bounds())
+                share = moved(now, newer)
+                if share >= RESTING:
+                    quiet, changed = time.monotonic(), True
+                shown = shown or share >= 5
+                now = newer
+        except Exception:  # the window closed or lost focus: that is a change
+            return True
+        return changed
 
 
 def key_frames(frames: list[tuple[float, bytes]], most: int = 12) -> list[tuple[float, bytes]]:

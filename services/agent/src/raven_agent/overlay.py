@@ -11,9 +11,8 @@ import queue
 import threading
 import time
 import tkinter as tk
-from ctypes import wintypes
 
-from . import takeover
+from . import aura, takeover
 
 KEY = "#010203"  # drawn in this colour = fully transparent
 ACCENT = "#ff9f1c"
@@ -55,11 +54,6 @@ def _run() -> None:
     if previous and user.GetForegroundWindow() != previous:
         user.SetForegroundWindow(ct.c_void_p(previous))
     expiry: dict[str, float] = {}
-    drive = {"on": False, "since": 0.0, "hidden_until": 0.0, "at": None}
-    animate = ct.c_int(1)
-    user.SystemParametersInfoW(0x1042, 0, ct.byref(animate), 0)  # SPI_GETCLIENTAREAANIMATION: Windows' reduce-motion
-    point = wintypes.POINT()
-
     activities: dict[str, tuple[str, bool]] = {}
 
     def draw_activity() -> None:
@@ -80,39 +74,6 @@ def _run() -> None:
         mid = (t + b) // 2
         canvas.create_oval(l - 19, mid - 4, l - 11, mid + 4, fill=ACCENT, outline="", tags="activity")
 
-    def follow() -> None:
-        """Keep the takeover halo on the pointer: a ring that locks on, and a soft pulse."""
-        if not drive["on"]:
-            canvas.delete("drive")
-            drive["at"] = None
-            return
-        now = time.monotonic()
-        if now < drive["hidden_until"] or not user.GetCursorPos(ct.byref(point)):
-            canvas.delete("drive")
-            drive["at"] = None
-            root.after(16, follow)
-            return
-        px, py = point.x - x, point.y - y
-        if drive["at"] is None:  # (re)create at the pointer; later frames only move and reshape
-            canvas.delete("drive")
-            for name in ("pulse", "ring"):
-                canvas.create_oval(px, py, px, py, outline=ACCENT, width=2, tags=("drive", f"drive-{name}"))
-            drive["at"] = (px, py)
-        age = now - drive["since"]
-        lock = min(1.0, age / 0.22)
-        radius = 15 + 13 * (1 - lock) ** 3  # ease-out: the ring closes in on the pointer, then holds
-        canvas.coords("drive-ring", px - radius, py - radius, px + radius, py + radius)
-        if animate.value and lock >= 1.0:
-            phase = ((age - 0.22) % 1.6) / 1.6
-            grow = 1 - (1 - phase) ** 3
-            pulse = 15 + 19 * grow
-            canvas.coords("drive-pulse", px - pulse, py - pulse, px + pulse, py + pulse)
-            canvas.itemconfigure("drive-pulse", width=max(1, round(3 * (1 - grow))),
-                                 state="normal" if phase < 0.85 else "hidden")
-        else:
-            canvas.itemconfigure("drive-pulse", state="hidden")
-        root.after(16, follow)
-
     def pump() -> None:
         while True:
             try:
@@ -126,19 +87,6 @@ def _run() -> None:
                 else:
                     activities.pop(task_id, None)
                 draw_activity()
-                continue
-            if tag == "__drive__":
-                if items and not drive["on"]:
-                    drive.update(on=True, since=time.monotonic(), at=None)
-                    follow()
-                elif not items:
-                    drive["on"] = False
-                    canvas.delete("drive")
-                continue
-            if tag == "__hide__":
-                drive["hidden_until"] = time.monotonic() + seconds
-                canvas.delete("drive")
-                drive["at"] = None
                 continue
             canvas.delete(tag)
             for kind, coords, opts in items:
@@ -205,7 +153,10 @@ def annotate(shape: str, coords: tuple, note: str) -> None:
 
 
 def mark(x: int, y: int) -> None:
-    """Flash a ring where Raven clicked, so the user can follow along."""
+    """Show where Raven clicked, so the user can follow along: a ripple in the pointer's light while Raven drives."""
+    if aura.lit():
+        aura.ripple(x, y)
+        return
     _send("mark", [("oval", (x - 18, y - 18, x + 18, y + 18), {"outline": ACCENT, "width": 4})], 0.7)
 
 
@@ -216,11 +167,8 @@ def activity(task_id: str, label: str | None, desktop: bool) -> None:
 
 
 def driving(on: bool) -> None:
-    """Show or remove the takeover halo that follows the pointer while Raven drives."""
-    if on:
-        _send("__drive__", [True], 0)
-    elif _thread is not None:
-        _commands.put(("__drive__", [], 0))
+    """Show or remove the light around the pointer while Raven drives."""
+    aura.driving(on)
 
 
 def clear_marks() -> None:
@@ -230,10 +178,11 @@ def clear_marks() -> None:
 
 
 def clear() -> None:
-    """Remove the note and any click ring, e.g. before Raven reads the screen's pixels (the halo hides briefly)."""
+    """Remove the note and any click ring before Raven reads the screen's pixels, where Windows would capture them."""
     if _thread is not None and not _capture_safe.is_set():
         clear_marks()
-        _commands.put(("__hide__", [], 0.6))
+    if not aura.capture_safe:
+        aura.hide(0.6)
 
 
 def hwnd() -> int:

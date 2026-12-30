@@ -47,6 +47,7 @@ class GeminiProvider(ResilientProvider):
     label = "Gemini"
     model_env = "RAVEN_GEMINI_MODEL"
     simulated = False
+    takes_video = True  # D097: only Gemini reads the video clip; other drivers get stills
 
     def __init__(
         self,

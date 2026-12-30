@@ -7,6 +7,8 @@ export interface Preferences {
   shortcut: string;
   instructions: string;
   vision: boolean;
+  /** PC tasks use one open live connection instead of a request per step. */
+  live: boolean;
   notch: boolean;
 }
 
@@ -38,6 +40,33 @@ export interface Work {
   /** Place in line for the PC, from 1. */
   position: number | null;
   waiting: NonNullable<TaskInfo["result"]>["waiting"] | null;
+  steps: number;
+  /** Steps that didn't work the first time. */
+  missed: number;
+  /** Work is really being done now: not queued, paused or waiting. */
+  moving: boolean;
+}
+export interface Finished {
+  id: string;
+  chat_id: string;
+  agent_id: string | null;
+  agent_name: string | null;
+  goal: string;
+  status: "completed" | "failed";
+  finished_at: string;
+  seconds: number;
+  text: string | null;
+  files: number;
+}
+export interface TaskSteps {
+  id: string;
+  chat_id: string;
+  goal: string;
+  status: TaskState["status"];
+  reason: string | null;
+  agent_name: string | null;
+  seconds: number;
+  steps: { at: string; text: string; note: string | null; state: "done" | "missed" | "waiting" | "you" }[];
 }
 export interface Overview {
   tasks: Work[];
@@ -60,10 +89,14 @@ export interface Chat extends ChatSummary {
 
 export interface ServiceStatus {
   preferences?: Preferences;
+  /** Screen sharing is allowed and a Gemini key is saved. */
+  live_ready?: boolean;
+  free_vision?: boolean;
   screen_vision?: boolean;
   shortcutAvailable?: boolean;
   provider: string;
   model: string | null;
+  primary_model?: string | null;
   simulated: boolean;
   ready: boolean;
   problem: string | null;
@@ -71,6 +104,18 @@ export interface ServiceStatus {
   browser?: { connected: boolean; host_connected: boolean; extension_version: string | null };
   /** D078: whether an OpenAI key is saved and the model it unlocked. The key itself never reaches the app. */
   openai?: { configured: boolean; model: string | null };
+  openrouter?: { configured: boolean };
+  /** D102: the models to switch between in Settings, and the one picked. */
+  model_choice?: "openai" | "gemini" | null;
+  models?: { provider: "openai" | "gemini"; model: string | null; ready: boolean }[];
+}
+
+/** D089: the free models Raven uses, and the daily allowance they share. */
+export interface OpenRouterInfo {
+  configured: boolean;
+  rejected?: boolean;
+  today: { used: number; limit: number; remaining: number } | null;
+  models: { id: string; name: string; sees: boolean; data: string; offered: boolean }[];
 }
 
 export interface TaskEvent {
@@ -154,6 +199,18 @@ export interface VoiceStatus {
   task_id: string | null;
 }
 
+/** D094: the speech model on this PC, a better one it could use, and a running download. Sizes are in bytes. */
+export interface VoiceModelStatus {
+  ready: boolean;
+  name: string | null;
+  on_gpu: boolean;
+  offer: { name: string; title: string; bytes: number } | null;
+  downloading: boolean;
+  done: number;
+  total: number;
+  error: string | null;
+}
+
 declare global {
   interface Window {
     raven: {
@@ -178,6 +235,7 @@ declare global {
       getFootage(chatId: string): Promise<Result<{ name: string; count: number } | null>>;
       getDocument(docId: string, version?: number): Promise<Result<DocumentDetail>>;
       voice(action: "start" | "stop" | "status", chatId?: string, mode?: "act" | "desktop"): Promise<Result<VoiceStatus>>;
+      voiceModel(action: "get" | "download" | "cancel"): Promise<Result<VoiceModelStatus>>;
       openDocument(docId: string, version?: number, how?: "app" | "folder" | "render"): Promise<Result<{ opened: boolean }>>;
       overview(): Promise<Result<Overview>>;
       lastScreen(): Promise<Result<{ frame: string; task_id: string; at: string } | null>>;
@@ -185,6 +243,9 @@ declare global {
       saveAgent(agentId: string | null, value: AgentValues): Promise<Result<Agent>>;
       deleteAgent(agentId: string): Promise<Result<unknown>>;
       runFirst(taskId: string): Promise<Result<unknown>>;
+      placeTask(taskId: string, position: number): Promise<Result<unknown>>;
+      taskSteps(taskId: string): Promise<Result<TaskSteps>>;
+      finishedWork(): Promise<Result<Finished[]>>;
       skipStep(taskId: string): Promise<Result<unknown>>;
       chatFiles(chatId: string): Promise<Result<AttachedFile[]>>;
       chooseFile(): Promise<Result<string | null>>;
@@ -196,6 +257,8 @@ declare global {
       notchShape(shape: { width: number; height: number; driving: boolean }): Promise<Result<null>>;
       onNotchHover(fn: (inside: boolean) => void): () => void;
       onNotchOpen(fn: () => void): () => void;
+      openrouter(action: "get" | "set" | "remove", key?: string): Promise<Result<OpenRouterInfo>>;
+      chooseModel(provider: "openai" | "gemini"): Promise<Result<{ provider: string | null; model: string | null; problem: string | null }>>;
       openaiKey(action: "set" | "remove", key?: string): Promise<Result<{ model?: string; provider: string | null; problem?: string | null }>>;
     };
   }

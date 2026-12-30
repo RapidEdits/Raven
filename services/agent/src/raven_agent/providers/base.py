@@ -75,6 +75,7 @@ class ProviderError(Exception):
         self.message = message
         self.retryable = retryable
         self.retry_after_s: float | None = None  # server-requested delay, when the server sent one
+        self.account = False  # the whole account is affected, not one model
 
 
 class ModelProvider(Protocol):
